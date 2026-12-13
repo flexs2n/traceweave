@@ -9,6 +9,8 @@
 //! parsing, output selection (`--json` vs the pre-rendered human text), and
 //! the `init`/`doctor` diagnostics that need no store.
 
+mod install;
+
 use ccc_domain::*;
 use ccc_schema::{ErrorEnvelope, SCHEMA_VERSION};
 use clap::{Parser as ClapParser, Subcommand};
@@ -137,18 +139,62 @@ enum Command {
         #[arg(long)]
         bind: Option<String>,
     },
-    /// Run the MCP stdio server (agent integration; read/analysis tools
-    /// only, TIS §13.5).
+    /// Run the MCP stdio server or install client config (TIS §13.5, FR-113).
     Mcp {
         /// Default repository (id or path) for tool calls without `repo`.
         #[arg(long)]
         repo: Option<String>,
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
+    /// Install agent & git lifecycle hooks (Claude Code SessionStart, git hooks; FR-113).
+    Hooks {
+        #[command(subcommand)]
+        command: HooksCommand,
     },
     /// Audit repo-level agent instruction files (`AGENTS.md`, `CLAUDE.md`,
     /// `.cursor/rules`, `SKILL.md`) for stale or broken code references (FR-110).
     Rules {
         #[command(subcommand)]
         command: RulesCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpAction {
+    /// Auto-configure TraceWeave MCP for Claude Code, Cursor, Windsurf, Zed, Codex, or Antigravity.
+    Install {
+        /// Client target: claude-code|cursor|windsurf|zed|codex|antigravity|all (comma-separated).
+        #[arg(long, default_value = "claude-code")]
+        client: String,
+        /// MCP transport: stdio (default) or http (Streamable HTTP /mcp).
+        #[arg(long, default_value = "stdio")]
+        transport: String,
+        /// Optional default repository path/id.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Bind host:port for http transport.
+        #[arg(long, default_value = "127.0.0.1:7713")]
+        bind: String,
+        /// Preview changes without writing files.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HooksCommand {
+    /// Install drop-in Claude Code and/or Git hooks in the repository.
+    Install {
+        /// Target: claude-code|git|all.
+        #[arg(long, default_value = "all")]
+        target: String,
+        /// Repository root (defaults to cwd).
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Preview without writing files.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
     },
 }
 
@@ -436,10 +482,71 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
         Command::Init => cmd_init(&data_dir, cli.json).await,
         Command::Doctor => cmd_doctor(&data_dir, cli.json).await,
         Command::Serve { bind } => cmd_serve(&data_dir, bind.as_deref()).await,
-        Command::Mcp { repo } => {
-            let ctx = ccc_service::AppContext::open(&data_dir).await?;
-            ccc_mcp::run_stdio(ctx, repo.clone()).await
-        }
+        Command::Mcp { repo, action } => match action {
+            Some(McpAction::Install {
+                client,
+                transport,
+                repo: install_repo,
+                bind,
+                dry_run,
+            }) => {
+                let effective_repo = install_repo.as_deref().or(repo.as_deref());
+                let data = install::install_mcp(client, transport, effective_repo, bind, *dry_run)?;
+                if cli.json {
+                    print_json(&ccc_schema::Envelope {
+                        schema_version: ccc_schema::SCHEMA_VERSION.into(),
+                        data,
+                        meta: None,
+                    })
+                } else {
+                    for entry in data["installed"].as_array().into_iter().flatten() {
+                        let status = if *dry_run { "dry-run" } else { "configured" };
+                        println!(
+                            "[{}] {} ({}) -> {}",
+                            status,
+                            entry["client"].as_str().unwrap_or(""),
+                            entry["transport"].as_str().unwrap_or(""),
+                            entry["path"].as_str().unwrap_or("")
+                        );
+                    }
+                    Ok(())
+                }
+            }
+            None => {
+                let ctx = ccc_service::AppContext::open(&data_dir).await?;
+                ccc_mcp::run_stdio(ctx, repo.clone()).await
+            }
+        },
+        Command::Hooks { command } => match command {
+            HooksCommand::Install {
+                target,
+                repo,
+                dry_run,
+            } => {
+                let root = repo.clone().unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                });
+                let data = install::install_hooks(target, &root, *dry_run)?;
+                if cli.json {
+                    print_json(&ccc_schema::Envelope {
+                        schema_version: ccc_schema::SCHEMA_VERSION.into(),
+                        data,
+                        meta: None,
+                    })
+                } else {
+                    for h in data["hooks"].as_array().into_iter().flatten() {
+                        let status = if *dry_run { "dry-run" } else { "installed" };
+                        println!(
+                            "[{}] {} -> {}",
+                            status,
+                            h["target"].as_str().unwrap_or(""),
+                            h["path"].as_str().unwrap_or("")
+                        );
+                    }
+                    Ok(())
+                }
+            }
+        },
         Command::Policies { command } => match command {
             PoliciesCommand::List => emit(ccc_service::policies_list(&data_dir).await?, cli.json),
             PoliciesCommand::Show { name } => {
@@ -740,7 +847,8 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                 | Command::Doctor
                 | Command::Policies { .. }
                 | Command::Serve { .. }
-                | Command::Mcp { .. } => {
+                | Command::Mcp { .. }
+                | Command::Hooks { .. } => {
                     unreachable!("handled above")
                 }
             }

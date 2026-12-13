@@ -214,6 +214,69 @@ impl GitProvider for GitCli {
     }
 }
 
+/// One git worktree entry parsed from `git worktree list --porcelain` (Step 7 T4, FR-114).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+}
+
+impl GitCli {
+    /// Returns the shared common `.git` directory across sibling worktrees so
+    /// parallel multi-agent worktrees can share BLAKE3 blobs & parse caches (FR-114).
+    pub fn git_common_dir(&self, root: &Path) -> Result<Option<std::path::PathBuf>, CccError> {
+        let out = self.run(root, &["rev-parse", "--git-common-dir"])?;
+        let trimmed = out.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let p = std::path::PathBuf::from(trimmed);
+        let abs = if p.is_absolute() { p } else { root.join(p) };
+        Ok(Some(std::fs::canonicalize(&abs).unwrap_or(abs)))
+    }
+
+    /// Lists all active worktrees for this repository.
+    pub fn list_worktrees(&self, root: &Path) -> Result<Vec<WorktreeInfo>, CccError> {
+        let out = self.run(root, &["worktree", "list", "--porcelain"])?;
+        Ok(parse_worktree_porcelain(&out))
+    }
+}
+
+pub fn parse_worktree_porcelain(out: &str) -> Vec<WorktreeInfo> {
+    let mut list = Vec::new();
+    let mut cur: Option<WorktreeInfo> = None;
+    for line in out.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if let Some(w) = cur.take() {
+                list.push(w);
+            }
+        } else if let Some(p) = line.strip_prefix("worktree ") {
+            if let Some(w) = cur.take() {
+                list.push(w);
+            }
+            cur = Some(WorktreeInfo {
+                path: normalize(p.trim()),
+                head: None,
+                branch: None,
+            });
+        } else if let Some(h) = line.strip_prefix("HEAD ") {
+            if let Some(w) = cur.as_mut() {
+                w.head = Some(h.trim().to_string());
+            }
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            if let Some(w) = cur.as_mut() {
+                w.branch = Some(b.trim().trim_start_matches("refs/heads/").to_string());
+            }
+        }
+    }
+    if let Some(w) = cur {
+        list.push(w);
+    }
+    list
+}
+
 /// Parses `git log --name-only --format=%h;%cI` output: header lines
 /// `hash;timestamp`, then one path per line. A header is recognized by a
 /// short hex hash before the `;` so file paths containing `;` stay paths.

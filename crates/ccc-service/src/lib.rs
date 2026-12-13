@@ -32,7 +32,7 @@ mod verify;
 pub use cards::{card_bundle, card_pr};
 pub use context::{
     context_compile, context_compile_record, context_compile_record_with_options,
-    context_compile_with_options, context_diff, context_show,
+    context_compile_with_options, context_diff, context_handoff, context_show,
 };
 pub use eval::{eval_run, eval_run_job_key, eval_run_record, eval_show};
 pub use events::{EventBus, ServiceEvent};

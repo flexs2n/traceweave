@@ -747,6 +747,11 @@ impl CccMcp {
                 "Immutable compiled context bundle with provenance",
             ),
             make(
+                "traceweave://repo/{repo}/handoff/{bundle_id}",
+                "subagent_handoff",
+                "Compact subagent context handoff digest (~250 tokens, FR-114)",
+            ),
+            make(
                 "traceweave://repo/{repo}/evidence/{evidence_id}",
                 "evidence_record",
                 "Evidence record with full provenance",
@@ -807,6 +812,9 @@ impl CccMcp {
                     .map_err(|e| internal(e.message))?
             }
             ["bundle", bundle_id] => ccc_service::context_show(self.app(), bundle_id)
+                .await
+                .map_err(|e| McpError::invalid_params(e.message, None))?,
+            ["handoff", bundle_id] => ccc_service::context_handoff(self.app(), bundle_id)
                 .await
                 .map_err(|e| McpError::invalid_params(e.message, None))?,
             ["evidence", evidence_id] => ccc_service::evidence_show(self.app(), evidence_id)

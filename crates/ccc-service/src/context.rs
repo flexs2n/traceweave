@@ -174,6 +174,68 @@ pub async fn context_show(ctx: &AppContext, bundle_id: &str) -> Result<OpOutput,
     output(&data, ccc_schema::EnvelopeMeta::default(), human)
 }
 
+/// Compact Subagent Context Handoff Pack (~250 tokens, Step 7 T4, FR-114):
+/// allows a coordinator agent to pass provenance-anchored context references
+/// to worker subagents without re-serializing multi-kilobyte excerpts.
+pub async fn context_handoff(ctx: &AppContext, bundle_id: &str) -> Result<OpOutput, CccError> {
+    let store: &SqliteStore = &ctx.store;
+    let id = BundleId::from_str(bundle_id)
+        .map_err(|_| CccError::invalid_request(format!("invalid bundle id {bundle_id:?}")))?;
+    let record = store
+        .get_bundle(id)
+        .await?
+        .ok_or_else(|| CccError::snapshot_not_found(format!("bundle {bundle_id} not found")))?;
+    let items_json = store.get_bundle_items(id).await?;
+    let items: Vec<ccc_schema::BundleItem> = serde_json::from_str(&items_json).unwrap_or_default();
+    let top_items: Vec<serde_json::Value> = items
+        .iter()
+        .take(8)
+        .map(|i| {
+            serde_json::json!({
+                "path": i.path,
+                "title": i.title,
+                "channel": i.channel,
+                "evidence_status": i.evidence_status,
+                "span": i.span,
+                "tokens": i.token_cost,
+            })
+        })
+        .collect();
+    let mcp_uri = format!(
+        "traceweave://repo/{}/bundle/{}",
+        record.repository_id, record.bundle_id
+    );
+    let data = serde_json::json!({
+        "handoff_version": "ccc.handoff/1",
+        "bundle_id": record.bundle_id.to_string(),
+        "repository_id": record.repository_id.to_string(),
+        "snapshot_id": record.snapshot_id.to_string(),
+        "task": record.task_text,
+        "estimated_tokens": record.estimated_tokens,
+        "item_count": items.len(),
+        "top_items": top_items,
+        "mcp_resource_uri": mcp_uri,
+        "cli_command": format!("ccc context show {}", record.bundle_id),
+    });
+    let mut human = format!(
+        "# Subagent Context Handoff ({})\n- Task: {}\n- Snapshot: {}\n- Items: {} (~{} tokens)\n- MCP URI: {}\n- CLI: ccc context show {}\n",
+        record.bundle_id,
+        record.task_text,
+        record.snapshot_id,
+        items.len(),
+        record.estimated_tokens,
+        mcp_uri,
+        record.bundle_id
+    );
+    for i in items.iter().take(8) {
+        human.push_str(&format!(
+            "  - `{}` ({}, {}, {} tok)\n",
+            i.path, i.title, i.evidence_status, i.token_cost
+        ));
+    }
+    output(&data, ccc_schema::EnvelopeMeta::default(), human)
+}
+
 pub async fn context_diff(ctx: &AppContext, a: &str, b: &str) -> Result<OpOutput, CccError> {
     let store: &SqliteStore = &ctx.store;
     let id_a = BundleId::from_str(a)

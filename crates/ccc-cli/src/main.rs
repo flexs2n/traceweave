@@ -330,6 +330,8 @@ enum ContextCommand {
     },
     /// Inspect a persisted bundle.
     Show { bundle_id: String },
+    /// Emit a compact Subagent Context Handoff Pack for coordinator → worker handoff (FR-114).
+    Handoff { bundle_id: String },
     /// Compare two persisted bundles (post-change context refresh: item-level
     /// added/removed/changed + evidence-status flips, SDD §11.4).
     Diff {
@@ -748,6 +750,10 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                     ContextCommand::Show { bundle_id } => {
                         emit(ccc_service::context_show(&ctx, bundle_id).await?, cli.json)
                     }
+                    ContextCommand::Handoff { bundle_id } => emit(
+                        ccc_service::context_handoff(&ctx, bundle_id).await?,
+                        cli.json,
+                    ),
                     ContextCommand::Diff { bundle_a, bundle_b } => emit(
                         ccc_service::context_diff(&ctx, bundle_a, bundle_b).await?,
                         cli.json,

@@ -105,6 +105,7 @@ pub async fn context_compile_record_with_options(
             traversal_depth,
             memory_quota_pct,
             cache_stable,
+            tokenizer: None,
         })
         .await
     {

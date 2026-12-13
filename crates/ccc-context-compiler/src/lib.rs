@@ -12,6 +12,9 @@
 //! (TIS §9.5). The bundle hash covers a canonical, float-free projection of
 //! the document; `bundle_id` and `created_at` are excluded from it.
 
+pub mod tokenizer;
+pub use tokenizer::TokenizerKind;
+
 use ccc_domain::*;
 use ccc_schema::{
     render_bundle_markdown, BundleConflict, BundleDto, BundleHashInput, BundleItem, BundleOmission,
@@ -212,6 +215,9 @@ pub struct CompileRequest {
     /// `stable_prefix` zone (immutable/stable context sorted canonically) and
     /// a `dynamic_tail` zone for LLM prompt caching (ADR-009, FR-111).
     pub cache_stable: bool,
+    /// Optional tokenizer selection (Step 7 T2, TIS §9.5). Defaults to
+    /// `ApproximateCharsDiv4` when `None`.
+    pub tokenizer: Option<TokenizerKind>,
 }
 
 pub struct ContextCompiler<'a> {
@@ -368,6 +374,13 @@ impl<'a> ContextCompiler<'a> {
         }
 
         // H feature: path recency from the optional history map (TIS §9.3).
+        let tokenizer = request.tokenizer.unwrap_or_default();
+        if tokenizer != TokenizerKind::ApproximateCharsDiv4 {
+            for candidate in &mut candidates {
+                candidate.token_cost =
+                    tokenizer.count_tokens(&format!("{} {}", candidate.title, candidate.excerpt));
+            }
+        }
         let empty_history = BTreeMap::new();
         let history = request.history_scores.as_ref().unwrap_or(&empty_history);
         for candidate in &mut candidates {
@@ -513,6 +526,7 @@ impl<'a> ContextCompiler<'a> {
             "Token counts are approximate (chars/4) under an unknown tokenizer.".into(),
         ];
 
+        let token_basis = tokenizer.basis_label();
         let hash_input = BundleHashInput {
             schema_version: SCHEMA_VERSION,
             repository_id: &request.repository_id.to_string(),
@@ -522,7 +536,7 @@ impl<'a> ContextCompiler<'a> {
             retrieval_policy_version: RETRIEVAL_POLICY_VERSION,
             weights_millis: &weights,
             budget_tokens: request.budget_tokens,
-            token_estimate_basis: "approximate_chars_div4",
+            token_estimate_basis: token_basis,
             stopping_reason: &stopping_reason,
             items: &items,
             dependency_paths: &dependency_paths,
@@ -544,7 +558,7 @@ impl<'a> ContextCompiler<'a> {
             weights_millis: weights,
             budget_tokens: request.budget_tokens,
             estimated_tokens,
-            token_estimate_basis: "approximate_chars_div4".into(),
+            token_estimate_basis: token_basis.into(),
             stopping_reason,
             items,
             dependency_paths,
@@ -1304,6 +1318,7 @@ fn smoke_run_app() { run_app(); }
             traversal_depth: None,
             memory_quota_pct: None,
             cache_stable: false,
+            tokenizer: None,
         };
         let first = compiler.compile(&request).await.unwrap();
         let second = compiler.compile(&request).await.unwrap();
@@ -1370,6 +1385,7 @@ fn smoke_run_app() { run_app(); }
             traversal_depth: None,
             memory_quota_pct: None,
             cache_stable: false,
+            tokenizer: None,
         };
         let bundle = compiler.compile(&request).await.unwrap();
         assert!(
@@ -1432,6 +1448,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1477,6 +1494,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1490,6 +1508,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1515,6 +1534,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1528,6 +1548,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1596,6 +1617,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1650,6 +1672,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1685,6 +1708,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1736,6 +1760,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: Some(25),
                 cache_stable: false,
+                tokenizer: None,
             })
             .await
             .unwrap();
@@ -1783,6 +1808,7 @@ fn smoke_run_app() { run_app(); }
                 traversal_depth: None,
                 memory_quota_pct: None,
                 cache_stable: true,
+                tokenizer: None,
             })
             .await
             .unwrap();

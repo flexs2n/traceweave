@@ -283,6 +283,7 @@ impl<'a> EvalRunner<'a> {
                     traversal_depth: None,
                     memory_quota_pct: None,
                     cache_stable: false,
+                    tokenizer: None,
                 })
                 .await?;
 

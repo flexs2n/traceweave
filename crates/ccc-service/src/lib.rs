@@ -11,6 +11,7 @@
 //! embeds in its own response shape, and a pre-rendered human rendering
 //! (`human`) the CLI prints verbatim.
 
+mod cards;
 mod context;
 mod eval;
 mod evidence;
@@ -26,6 +27,7 @@ mod snapshot;
 mod trace;
 mod verify;
 
+pub use cards::{card_bundle, card_pr};
 pub use context::{
     context_compile, context_compile_record, context_compile_record_with_options,
     context_compile_with_options, context_diff, context_show,

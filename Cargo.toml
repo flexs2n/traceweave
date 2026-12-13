@@ -17,6 +17,7 @@ members = [
     "crates/ccc-verification",
     "crates/ccc-evaluation",
     "crates/ccc-jobs",
+    "crates/ccc-cards",
     "crates/ccc-service",
     "crates/ccc-api",
     "crates/ccc-mcp",
@@ -45,6 +46,7 @@ ccc-impact = { path = "crates/ccc-impact" }
 ccc-verification = { path = "crates/ccc-verification" }
 ccc-evaluation = { path = "crates/ccc-evaluation" }
 ccc-jobs = { path = "crates/ccc-jobs" }
+ccc-cards = { path = "crates/ccc-cards" }
 ccc-service = { path = "crates/ccc-service" }
 ccc-api = { path = "crates/ccc-api" }
 ccc-mcp = { path = "crates/ccc-mcp" }

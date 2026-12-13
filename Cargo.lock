@@ -276,6 +276,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccc-cards"
+version = "0.1.0"
+dependencies = [
+ "ccc-domain",
+ "ccc-memory",
+ "ccc-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ccc-cli"
 version = "0.1.0"
 dependencies = [
@@ -472,6 +483,7 @@ dependencies = [
 name = "ccc-service"
 version = "0.1.0"
 dependencies = [
+ "ccc-cards",
  "ccc-config",
  "ccc-context-compiler",
  "ccc-domain",

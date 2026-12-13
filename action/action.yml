@@ -1,0 +1,28 @@
+name: "TraceWeave PR Impact & Freshness Card"
+description: "Indexes the repository with TraceWeave (ccc), analyzes PR blast-radius impact, audits AGENTS.md/CLAUDE.md freshness, and emits a Markdown PR card."
+inputs:
+  base:
+    description: "Base git revision (e.g., origin/main)"
+    required: false
+    default: "origin/main"
+  head:
+    description: "Head git revision"
+    required: false
+    default: "HEAD"
+  output-file:
+    description: "Path to write the rendered PR card Markdown"
+    required: false
+    default: "traceweave-pr-card.md"
+runs:
+  using: "composite"
+  steps:
+    - name: Initialize and index repository with TraceWeave (ccc)
+      shell: bash
+      run: |
+        ccc init
+        ccc repo add .
+        ccc index
+    - name: Render PR Impact & Freshness Card
+      shell: bash
+      run: |
+        ccc card pr --base "${{ inputs.base }}" --head "${{ inputs.head }}" --output "${{ inputs.output-file }}"

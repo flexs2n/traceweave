@@ -158,6 +158,37 @@ enum Command {
         #[command(subcommand)]
         command: RulesCommand,
     },
+    /// Render shareable SVG/HTML Proof Cards and GitHub PR Impact Cards (FR-115).
+    Card {
+        #[command(subcommand)]
+        command: CardCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CardCommand {
+    /// Render a dark-mode SVG or HTML Proof Card for a compiled bundle.
+    Bundle {
+        bundle_id: String,
+        /// Output format: svg (default) or html.
+        #[arg(long, default_value = "svg")]
+        format: String,
+        /// Optional file path to write the rendered card (prints to stdout if omitted).
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Render a GitHub PR Impact & Freshness Card (Markdown + Mermaid graph).
+    Pr {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: Option<String>,
+        /// Optional file path to write the Markdown card (prints to stdout if omitted).
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -783,6 +814,57 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                         .await?,
                         cli.json,
                     ),
+                },
+                Command::Card { command } => match command {
+                    CardCommand::Bundle {
+                        bundle_id,
+                        format,
+                        output,
+                    } => {
+                        let out = ccc_service::card_bundle(&ctx, bundle_id, format).await?;
+                        if let Some(path) = output {
+                            std::fs::write(path, &out.human).map_err(|e| {
+                                CccError::internal_error(format!(
+                                    "cannot write {}: {e}",
+                                    path.display()
+                                ))
+                            })?;
+                            if cli.json {
+                                emit(out, true)
+                            } else {
+                                println!("Wrote {} proof card to {}", format, path.display());
+                                Ok(())
+                            }
+                        } else {
+                            emit(out, cli.json)
+                        }
+                    }
+                    CardCommand::Pr {
+                        base,
+                        head,
+                        output,
+                        repo,
+                    } => {
+                        let out =
+                            ccc_service::card_pr(&ctx, repo.as_deref(), base, head.as_deref())
+                                .await?;
+                        if let Some(path) = output {
+                            std::fs::write(path, &out.human).map_err(|e| {
+                                CccError::internal_error(format!(
+                                    "cannot write {}: {e}",
+                                    path.display()
+                                ))
+                            })?;
+                            if cli.json {
+                                emit(out, true)
+                            } else {
+                                println!("Wrote PR Impact & Freshness Card to {}", path.display());
+                                Ok(())
+                            }
+                        } else {
+                            emit(out, cli.json)
+                        }
+                    }
                 },
                 Command::Impact { command } => match command {
                     ImpactCommand::Analyze {

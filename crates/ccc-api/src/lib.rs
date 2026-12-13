@@ -425,6 +425,12 @@ pub struct RulesAuditQuery {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct CardQuery {
+    /// `svg` (default) or `html`.
+    pub format: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct ImpactAnalyzeRequest {
     pub repo: Option<String>,
     pub base: String,
@@ -1155,6 +1161,35 @@ async fn mcp_http(
 
 #[utoipa::path(
     get,
+    path = "/v1/cards/bundle/{id}",
+    params(
+        ("id" = String, Path, description = "Bundle id"),
+        ("format" = Option<String>, Query, description = "svg (default) or html")
+    ),
+    responses((status = 200, description = "Rendered SVG or HTML Proof Card"))
+)]
+async fn card_bundle_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<CardQuery>,
+) -> Result<Response, ApiError> {
+    let fmt = q.format.as_deref().unwrap_or("svg");
+    let out = ccc_service::card_bundle(&state.ctx, &id, fmt).await?;
+    let content_type = if fmt == "html" {
+        "text/html; charset=utf-8"
+    } else {
+        "image/svg+xml"
+    };
+    let mut resp = out.human.into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(content_type),
+    );
+    Ok(resp)
+}
+
+#[utoipa::path(
+    get,
     path = "/v1/agents/activity",
     responses((status = 200, body = EnvelopeDoc))
 )]
@@ -1205,6 +1240,7 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         policies_get,
         policy_get,
         rules_audit_get,
+        card_bundle_get,
         agents_activity_get
     ),
     components(schemas(
@@ -1224,6 +1260,7 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         ContextDiffRequest,
         SnapshotDiffRequest,
         RulesAuditQuery,
+        CardQuery,
         EnvelopeDoc,
         EnvelopeMetaDoc
     ))
@@ -1262,6 +1299,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/policies", get(policies_get))
         .route("/v1/policies/{name}", get(policy_get))
         .route("/v1/rules/audit", get(rules_audit_get))
+        .route("/v1/cards/bundle/{id}", get(card_bundle_get))
         .route("/v1/agents/activity", get(agents_activity_get))
         .route("/mcp", post(mcp_http))
         .layer(middleware::from_fn_with_state(state.clone(), auth))

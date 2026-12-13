@@ -200,6 +200,16 @@ enum Command {
         #[command(subcommand)]
         command: ScipCommand,
     },
+    /// Manage team workspaces and RBAC memberships (Step 8 T1, SDD §22).
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommand,
+    },
+    /// Inspect the immutable governance audit log (Step 8 T1, SDD §22).
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -535,6 +545,33 @@ enum PoliciesCommand {
     List,
     /// Show one policy's effective contents and hash.
     Show { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkspaceCommand {
+    /// List team workspaces.
+    List,
+    /// Create a new team workspace and assign the creator as Admin.
+    Create {
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value = "local-user")]
+        actor: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommand {
+    /// List immutable governance audit events.
+    List {
+        /// Optional workspace id filter.
+        #[arg(long)]
+        workspace: Option<String>,
+        /// Maximum number of events to return (default 50).
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
 }
 
 #[tokio::main]
@@ -1050,6 +1087,25 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                     }
                     JobsCommand::Cancel { job_id, reason } => emit(
                         ccc_service::job_cancel(&ctx, job_id, reason.as_deref()).await?,
+                        cli.json,
+                    ),
+                },
+                Command::Workspace { command } => match command {
+                    WorkspaceCommand::List => {
+                        emit(ccc_service::workspace_list(&ctx).await?, cli.json)
+                    }
+                    WorkspaceCommand::Create {
+                        name,
+                        description,
+                        actor,
+                    } => emit(
+                        ccc_service::workspace_create(&ctx, name, description, actor).await?,
+                        cli.json,
+                    ),
+                },
+                Command::Audit { command } => match command {
+                    AuditCommand::List { workspace, limit } => emit(
+                        ccc_service::audit_list(&ctx, workspace.as_deref(), *limit).await?,
                         cli.json,
                     ),
                 },

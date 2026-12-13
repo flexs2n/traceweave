@@ -111,6 +111,14 @@ define_id!(
     /// Identifier of a memory status-transition event (history trail).
     MemoryEventId
 );
+define_id!(
+    /// Identifier of a team workspace (Step 8 T1, PRD §6.12).
+    WorkspaceId
+);
+define_id!(
+    /// Identifier of an immutable governance audit event (Step 8 T1, SDD §21.8).
+    AuditEventId
+);
 
 #[cfg(test)]
 mod tests {

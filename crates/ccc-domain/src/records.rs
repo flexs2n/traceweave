@@ -5,6 +5,7 @@
 
 use crate::enums::*;
 use crate::id::*;
+use crate::CccError;
 use serde::{Deserialize, Serialize};
 
 /// A registered repository (TIS §4.1).
@@ -356,6 +357,66 @@ pub struct EvaluationRunRecord {
     pub policy_hash: String,
     pub config_hash: String,
     pub metrics_json: String,
+    pub created_at: String,
+}
+
+/// Team RBAC role (Step 8 T1, PRD §6.12, SDD §21.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Viewer = 1,
+    Contributor = 2,
+    Verifier = 3,
+    Admin = 4,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Contributor => "contributor",
+            Self::Verifier => "verifier",
+            Self::Admin => "admin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, CccError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "viewer" => Ok(Self::Viewer),
+            "contributor" => Ok(Self::Contributor),
+            "verifier" => Ok(Self::Verifier),
+            "admin" => Ok(Self::Admin),
+            other => Err(CccError::invalid_request(format!(
+                "unknown role {other:?}; expected viewer|contributor|verifier|admin"
+            ))),
+        }
+    }
+
+    pub fn permits(self, required: Role) -> bool {
+        self >= required
+    }
+}
+
+/// Team workspace record (Step 8 T1, SDD §5.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRecord {
+    pub workspace_id: WorkspaceId,
+    pub name: String,
+    pub description: String,
+    pub created_at: String,
+}
+
+/// Immutable append-only audit log event (Step 8 T1, SDD §21.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEventRecord {
+    pub event_id: AuditEventId,
+    pub workspace_id: Option<WorkspaceId>,
+    pub actor: String,
+    pub role: String,
+    pub action: String,
+    pub resource: String,
+    pub outcome: String,
+    pub detail_json: String,
     pub created_at: String,
 }
 

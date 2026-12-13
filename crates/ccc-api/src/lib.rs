@@ -447,6 +447,20 @@ pub struct ScipImportRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct WorkspaceCreateRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AuditListQuery {
+    pub workspace_id: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct ImpactAnalyzeRequest {
     pub repo: Option<String>,
     pub base: String,
@@ -1317,6 +1331,49 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/workspaces",
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn workspaces_get(State(state): State<AppState>) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::workspace_list(&state.ctx).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/workspaces",
+    request_body = WorkspaceCreateRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn workspaces_post(
+    State(state): State<AppState>,
+    Json(req): Json<WorkspaceCreateRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let actor = req.actor.as_deref().unwrap_or("api");
+    let out = ccc_service::workspace_create(&state.ctx, &req.name, &req.description, actor).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/audit",
+    params(
+        ("workspace_id" = Option<String>, Query),
+        ("limit" = Option<usize>, Query)
+    ),
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn audit_get(
+    State(state): State<AppState>,
+    Query(q): Query<AuditListQuery>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::audit_list(&state.ctx, q.workspace_id.as_deref(), q.limit.unwrap_or(50))
+        .await?;
+    Ok(Json(out.envelope()))
+}
+
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
@@ -1357,7 +1414,10 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         rules_audit_get,
         card_bundle_get,
         scip_import_post,
-        agents_activity_get
+        agents_activity_get,
+        workspaces_get,
+        workspaces_post,
+        audit_get
     ),
     components(schemas(
         RepoAddRequest,
@@ -1379,6 +1439,8 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         CardQuery,
         JobCancelRequest,
         ScipImportRequest,
+        WorkspaceCreateRequest,
+        AuditListQuery,
         EnvelopeDoc,
         EnvelopeMetaDoc
     ))
@@ -1450,6 +1512,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/cards/bundle/{id}", get(card_bundle_get))
         .route("/v1/scip/import", post(scip_import_post))
         .route("/v1/agents/activity", get(agents_activity_get))
+        .route("/v1/workspaces", get(workspaces_get).post(workspaces_post))
+        .route("/v1/audit", get(audit_get))
         .route("/mcp", post(mcp_http))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state);

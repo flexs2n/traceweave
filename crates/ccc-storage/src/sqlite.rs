@@ -2117,6 +2117,139 @@ fn row_to_run(row: &SqliteRow) -> StoreResult<EvaluationRunRecord> {
 }
 
 #[async_trait::async_trait]
+impl GovernanceStore for SqliteStore {
+    async fn create_workspace(&self, record: &WorkspaceRecord) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO workspaces (workspace_id, name, description, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(record.workspace_id.to_string())
+        .bind(&record.name)
+        .bind(&record.description)
+        .bind(&record.created_at)
+        .execute(&self.writer)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_workspaces(&self) -> StoreResult<Vec<WorkspaceRecord>> {
+        let rows = sqlx::query("SELECT * FROM workspaces ORDER BY created_at")
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db_err)?;
+        rows.iter()
+            .map(|r| {
+                Ok(WorkspaceRecord {
+                    workspace_id: WorkspaceId::from_str(&string(r, "workspace_id"))?,
+                    name: string(r, "name"),
+                    description: string(r, "description"),
+                    created_at: string(r, "created_at"),
+                })
+            })
+            .collect()
+    }
+
+    async fn upsert_member(
+        &self,
+        workspace_id: WorkspaceId,
+        actor: &str,
+        role: Role,
+        updated_at: &str,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO workspace_members (workspace_id, actor, role, updated_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT(workspace_id, actor) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at",
+        )
+        .bind(workspace_id.to_string())
+        .bind(actor)
+        .bind(role.as_str())
+        .bind(updated_at)
+        .execute(&self.writer)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_member_role(
+        &self,
+        workspace_id: WorkspaceId,
+        actor: &str,
+    ) -> StoreResult<Option<Role>> {
+        let row =
+            sqlx::query("SELECT role FROM workspace_members WHERE workspace_id = ? AND actor = ?")
+                .bind(workspace_id.to_string())
+                .bind(actor)
+                .fetch_optional(&self.reader)
+                .await
+                .map_err(db_err)?;
+        match row {
+            Some(r) => Ok(Some(Role::parse(&string(&r, "role"))?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn append_audit_event(&self, event: &AuditEventRecord) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO audit_events (event_id, workspace_id, actor, role, action, resource, outcome, detail_json, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(event.event_id.to_string())
+        .bind(event.workspace_id.map(|w| w.to_string()))
+        .bind(&event.actor)
+        .bind(&event.role)
+        .bind(&event.action)
+        .bind(&event.resource)
+        .bind(&event.outcome)
+        .bind(&event.detail_json)
+        .bind(&event.created_at)
+        .execute(&self.writer)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_audit_events(
+        &self,
+        workspace_id: Option<WorkspaceId>,
+        limit: usize,
+    ) -> StoreResult<Vec<AuditEventRecord>> {
+        let rows = match workspace_id {
+            Some(wid) => sqlx::query(
+                "SELECT * FROM audit_events WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
+            )
+            .bind(wid.to_string())
+            .bind(limit as i64)
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db_err)?,
+            None => sqlx::query("SELECT * FROM audit_events ORDER BY created_at DESC LIMIT ?")
+                .bind(limit as i64)
+                .fetch_all(&self.reader)
+                .await
+                .map_err(db_err)?,
+        };
+        rows.iter()
+            .map(|r| {
+                let wid = opt_string(r, "workspace_id")
+                    .map(|s| WorkspaceId::from_str(&s))
+                    .transpose()?;
+                Ok(AuditEventRecord {
+                    event_id: AuditEventId::from_str(&string(r, "event_id"))?,
+                    workspace_id: wid,
+                    actor: string(r, "actor"),
+                    role: string(r, "role"),
+                    action: string(r, "action"),
+                    resource: string(r, "resource"),
+                    outcome: string(r, "outcome"),
+                    detail_json: string(r, "detail_json"),
+                    created_at: string(r, "created_at"),
+                })
+            })
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
 impl ArtifactStore for SqliteStore {
     async fn put(&self, _bytes: &[u8], _media_type: &str) -> StoreResult<String> {
         Err(CccError::internal_error(
@@ -3049,5 +3182,54 @@ mod tests {
         assert!(stray.is_empty(), "temp files must not survive put()");
 
         assert!(!artifacts.exists("ffffffff").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn workspaces_rbac_and_audit_log_round_trip() {
+        let (_dir, store) = temp_store().await;
+        let now = now_rfc3339();
+        let ws = WorkspaceRecord {
+            workspace_id: WorkspaceId::generate(),
+            name: "platform-team".into(),
+            description: "Shared context workspace".into(),
+            created_at: now.clone(),
+        };
+        store.create_workspace(&ws).await.unwrap();
+        let listed = store.list_workspaces().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "platform-team");
+
+        store
+            .upsert_member(ws.workspace_id, "alice", Role::Verifier, &now)
+            .await
+            .unwrap();
+        let role = store
+            .get_member_role(ws.workspace_id, "alice")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(role, Role::Verifier);
+        assert!(role.permits(Role::Contributor));
+        assert!(!role.permits(Role::Admin));
+
+        let ev = AuditEventRecord {
+            event_id: AuditEventId::generate(),
+            workspace_id: Some(ws.workspace_id),
+            actor: "alice".into(),
+            role: role.as_str().into(),
+            action: "verify.run".into(),
+            resource: "repo-1".into(),
+            outcome: "allowed".into(),
+            detail_json: "{}".into(),
+            created_at: now,
+        };
+        store.append_audit_event(&ev).await.unwrap();
+        let events = store
+            .list_audit_events(Some(ws.workspace_id), 10)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "verify.run");
+        assert_eq!(events[0].outcome, "allowed");
     }
 }

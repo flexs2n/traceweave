@@ -337,6 +337,31 @@ pub trait EvaluationStore: Send + Sync {
         -> StoreResult<Vec<EvaluationRunRecord>>;
 }
 
+/// Team workspaces, RBAC memberships, and immutable audit log (Step 8 T1).
+#[async_trait::async_trait]
+pub trait GovernanceStore: Send + Sync {
+    async fn create_workspace(&self, record: &WorkspaceRecord) -> StoreResult<()>;
+    async fn list_workspaces(&self) -> StoreResult<Vec<WorkspaceRecord>>;
+    async fn upsert_member(
+        &self,
+        workspace_id: WorkspaceId,
+        actor: &str,
+        role: Role,
+        updated_at: &str,
+    ) -> StoreResult<()>;
+    async fn get_member_role(
+        &self,
+        workspace_id: WorkspaceId,
+        actor: &str,
+    ) -> StoreResult<Option<Role>>;
+    async fn append_audit_event(&self, event: &AuditEventRecord) -> StoreResult<()>;
+    async fn list_audit_events(
+        &self,
+        workspace_id: Option<WorkspaceId>,
+        limit: usize,
+    ) -> StoreResult<Vec<AuditEventRecord>>;
+}
+
 /// Content-addressed artifact metadata row (TIS §5.4).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArtifactMeta {

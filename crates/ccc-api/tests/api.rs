@@ -747,4 +747,59 @@ async fn step5_rest_parity_memories_conflicts_policies_and_rules_audit() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{audit}");
     assert_eq!(audit["data"]["broken_count"], 1);
+
+    // Streamable HTTP MCP (/mcp): initialize, resources, prompts, tools/call + activity log.
+    let (status, init) = send(
+        &app,
+        request(
+            "POST",
+            "/mcp",
+            Some(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(init["result"]["capabilities"]["resources"].is_object());
+    assert!(init["result"]["capabilities"]["prompts"].is_object());
+
+    let (status, res) = send(
+        &app,
+        request(
+            "POST",
+            "/mcp",
+            Some(json!({
+                "jsonrpc":"2.0","id":2,"method":"resources/read",
+                "params":{"uri": format!("traceweave://repo/{repo_id}/rules/audit")}
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{res}");
+    let content_text = res["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(content_text.contains("broken_count"));
+
+    let (status, prompt) = send(
+        &app,
+        request(
+            "POST",
+            "/mcp",
+            Some(json!({
+                "jsonrpc":"2.0","id":3,"method":"prompts/get",
+                "params":{"name":"audit_stale_rules","arguments":{"repo": repo_id}}
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{prompt}");
+    assert!(prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("rules/audit"));
+
+    let (status, act) = send(&app, request("GET", "/v1/agents/activity", None, None)).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(!act["data"].as_array().unwrap().is_empty());
 }

@@ -36,6 +36,8 @@ pub struct AppState {
     pub token: Option<String>,
     /// Bounded executor for heavy jobs (index/verify/eval).
     pub jobs: Arc<JobRunner>,
+    /// Shared MCP server for Streamable HTTP `/mcp` + live activity log (FR-112).
+    pub mcp: Arc<ccc_mcp::CccMcp>,
 }
 
 impl AppState {
@@ -45,7 +47,8 @@ impl AppState {
         Self {
             ctx: ctx.clone(),
             token,
-            jobs: Arc::new(JobRunner::new(ctx)),
+            jobs: Arc::new(JobRunner::new(ctx.clone())),
+            mcp: Arc::new(ccc_mcp::CccMcp::from_arc(ctx, None)),
         }
     }
 }
@@ -1143,6 +1146,29 @@ async fn rules_audit_get(
     Ok(Json(out.envelope()))
 }
 
+async fn mcp_http(
+    State(state): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    Json(state.mcp.handle_http_jsonrpc(req).await)
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/activity",
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEnvelope>, ApiError> {
+    let entries = state.mcp.recent_activity();
+    let raw = serde_json::value::to_raw_value(&entries)
+        .map_err(|e| CccError::internal_error(format!("serialize activity: {e}")))?;
+    Ok(Json(Envelope {
+        schema_version: ccc_schema::SCHEMA_VERSION.into(),
+        data: raw,
+        meta: None,
+    }))
+}
+
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
@@ -1178,7 +1204,8 @@ async fn rules_audit_get(
         conflicts_resolve_post,
         policies_get,
         policy_get,
-        rules_audit_get
+        rules_audit_get,
+        agents_activity_get
     ),
     components(schemas(
         RepoAddRequest,
@@ -1235,6 +1262,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/policies", get(policies_get))
         .route("/v1/policies/{name}", get(policy_get))
         .route("/v1/rules/audit", get(rules_audit_get))
+        .route("/v1/agents/activity", get(agents_activity_get))
+        .route("/mcp", post(mcp_http))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
 }
@@ -1278,7 +1307,8 @@ pub async fn serve_listener(
     let app = router(AppState {
         ctx: ctx.clone(),
         token,
-        jobs: Arc::new(JobRunner::new(ctx)),
+        jobs: Arc::new(JobRunner::new(ctx.clone())),
+        mcp: Arc::new(ccc_mcp::CccMcp::from_arc(ctx, None)),
     });
     axum::serve(listener, app)
         .await

@@ -9,6 +9,7 @@ ccc-domain = { workspace = true }
 ccc-config = { workspace = true }
 ccc-schema = { workspace = true }
 ccc-service = { workspace = true }
+ccc-mcp = { workspace = true }
 ccc-storage = { workspace = true }
 axum = { workspace = true }
 utoipa = { workspace = true }

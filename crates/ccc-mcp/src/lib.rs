@@ -16,14 +16,32 @@
 use ccc_domain::CccError;
 use ccc_schema::{Envelope, SCHEMA_VERSION};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams,
+    GetPromptResponse, GetPromptResult, Implementation, JsonObject, ListPromptsResult,
+    ListResourceTemplatesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument,
+    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig, Tool,
     ToolAnnotations,
 };
 use rmcp::{service::RequestContext, ErrorData as McpError, RoleServer, ServerHandler};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+/// One recorded MCP tool or resource call for live activity inspection (WB-02).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpActivityEntry {
+    pub timestamp: String,
+    pub method: String,
+    pub name: String,
+    pub repo: Option<String>,
+    pub latency_ms: u64,
+    pub ok: bool,
+    pub truncated: bool,
+}
+
+const MAX_ACTIVITY_ENTRIES: usize = 200;
 
 /// Default item cap for list-shaped tool output (T4/T6 caps).
 pub const MAX_HITS_DEFAULT: usize = 20;
@@ -52,11 +70,12 @@ pub const TOOL_NAMES: [&str; 8] = [
     "get_verification_results",
 ];
 
-/// The stdio MCP server over one `ccc-service` context.
+/// The MCP server over one `ccc-service` context (stdio + Streamable HTTP `/mcp`).
 pub struct CccMcp {
     ctx: Arc<ccc_service::AppContext>,
     default_repo: Option<String>,
     output_cap: usize,
+    activity: Arc<Mutex<VecDeque<McpActivityEntry>>>,
 }
 
 impl CccMcp {
@@ -65,6 +84,48 @@ impl CccMcp {
             ctx: Arc::new(ctx),
             default_repo,
             output_cap: MAX_OUTPUT_BYTES,
+            activity: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES))),
+        }
+    }
+
+    pub fn from_arc(ctx: Arc<ccc_service::AppContext>, default_repo: Option<String>) -> Self {
+        Self {
+            ctx,
+            default_repo,
+            output_cap: MAX_OUTPUT_BYTES,
+            activity: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES))),
+        }
+    }
+
+    pub fn recent_activity(&self) -> Vec<McpActivityEntry> {
+        self.activity
+            .lock()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn record_activity(
+        &self,
+        method: &str,
+        name: &str,
+        repo: Option<String>,
+        latency_ms: u64,
+        ok: bool,
+        truncated: bool,
+    ) {
+        if let Ok(mut q) = self.activity.lock() {
+            if q.len() >= MAX_ACTIVITY_ENTRIES {
+                q.pop_front();
+            }
+            q.push_back(McpActivityEntry {
+                timestamp: ccc_domain::now_rfc3339(),
+                method: method.into(),
+                name: name.into(),
+                repo,
+                latency_ms,
+                ok,
+                truncated,
+            });
         }
     }
 
@@ -146,7 +207,10 @@ fn clamp_limit(limit: Option<u32>) -> usize {
 /// Success response: the same envelope shape as REST (`ccc.schema/1`) with an
 /// explicit `truncated` flag; list fields are trimmed (then flagged, never
 /// silently byte-chopped) when the serialized result exceeds the cap.
-fn finalize(envelope: serde_json::Value, output_cap: usize) -> Result<CallToolResponse, McpError> {
+fn finalize_result(
+    envelope: serde_json::Value,
+    output_cap: usize,
+) -> Result<CallToolResult, McpError> {
     let mut truncated = false;
     let mut value = envelope;
     for _ in 0..32 {
@@ -155,7 +219,7 @@ fn finalize(envelope: serde_json::Value, output_cap: usize) -> Result<CallToolRe
             .len();
         if size <= output_cap {
             value["truncated"] = Value::Bool(truncated);
-            return Ok(CallToolResult::structured(value).into());
+            return Ok(CallToolResult::structured(value));
         }
         if !trim_largest_list(&mut value) {
             return Err(internal(format!(
@@ -278,6 +342,8 @@ struct CompileArgs {
     repo: String,
     task: String,
     budget: Option<u64>,
+    cache_stable: Option<bool>,
+    memory_quota_pct: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,13 +366,61 @@ struct VerificationArgs {
 
 impl ServerHandler for CccMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("ccc-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(
-                "Change-aware context compiler — read/analysis tools over verified, \
-                 provenance-carrying context. All tools are read-only; they never mutate \
-                 memory, execute commands, or run verifications.",
-            )
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(Implementation::new("ccc-mcp", env!("CARGO_PKG_VERSION")))
+        .with_instructions(
+            "TraceWeave (ccc) — read/analysis tools, resources, and prompts over verified, \
+             provenance-carrying context. All tools are read-only; they never mutate \
+             memory, execute commands, or run verifications.",
+        )
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        Ok(ListResourceTemplatesResult {
+            next_cursor: None,
+            resource_templates: Self::resource_templates(),
+            ..Default::default()
+        })
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        Ok(self.read_resource_uri(&request.uri).await?.into())
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        Ok(ListPromptsResult {
+            next_cursor: None,
+            prompts: Self::prompts_list(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        Ok(self
+            .render_prompt(&request.name, request.arguments.as_ref())?
+            .into())
     }
 
     async fn list_tools(
@@ -368,7 +482,9 @@ impl ServerHandler for CccMcp {
                 serde_json::json!({
                     "repo": { "type": "string" },
                     "task": { "type": "string" },
-                    "budget": { "type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS }
+                    "budget": { "type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS },
+                    "cache_stable": { "type": "boolean", "description": "Order items into prompt-cache-stable prefix + dynamic tail" },
+                    "memory_quota_pct": { "type": "integer", "minimum": 0, "maximum": 50 }
                 }),
                 &["repo", "task"],
             ),
@@ -418,6 +534,13 @@ impl ServerHandler for CccMcp {
         params: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let started = std::time::Instant::now();
+        let repo_hint = params
+            .arguments
+            .as_ref()
+            .and_then(|m| m.get("repo"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let name: &str = &params.name;
         let envelope = match name {
             "repository_status" => self.tool_repository_status(&params).await,
@@ -430,10 +553,35 @@ impl ServerHandler for CccMcp {
             "get_verification_results" => self.tool_verification_results(&params).await,
             other => return Err(method_not_found(other)),
         };
+        let latency_ms = started.elapsed().as_millis() as u64;
         match envelope {
-            Ok(value) => finalize(value, self.output_cap),
+            Ok(value) => {
+                let res = finalize_result(value, self.output_cap);
+                let truncated = res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| {
+                        r.structured_content
+                            .as_ref()
+                            .and_then(|s| s.get("truncated"))
+                            .and_then(Value::as_bool)
+                    })
+                    .unwrap_or(false);
+                self.record_activity(
+                    "tools/call",
+                    name,
+                    repo_hint,
+                    latency_ms,
+                    res.is_ok(),
+                    truncated,
+                );
+                res.map(Into::into)
+            }
             // Tool-level failure: the caller sees the stable error code.
-            Err(tool_error) => Ok(tool_error.into()),
+            Err(tool_error) => {
+                self.record_activity("tools/call", name, repo_hint, latency_ms, false, false);
+                Ok(tool_error.into())
+            }
         }
     }
 }
@@ -518,10 +666,17 @@ impl CccMcp {
             ))));
         }
         let repo = self.resolve_repo(Some(&args.repo)).await?;
-        let compile =
-            ccc_service::context_compile_record(self.app(), &repo, &args.task, budget, "json")
-                .await
-                .map_err(|e| tool_error(&e))?;
+        let compile = ccc_service::context_compile_record_with_options(
+            self.app(),
+            &repo,
+            &args.task,
+            budget,
+            "json",
+            args.cache_stable.unwrap_or(false),
+            args.memory_quota_pct,
+        )
+        .await
+        .map_err(|e| tool_error(&e))?;
         let mut value = envelope_value(&compile)?;
         // Drift projection rides in meta only (FR-010) — bundle DTO bytes untouched.
         if let Ok(current) = ccc_service::index_current(&self.ctx.store, &repo).await {
@@ -572,6 +727,320 @@ impl CccMcp {
         .await
         .map_err(|e| tool_error(&e))?;
         envelope_value(&results)
+    }
+
+    pub fn resource_templates() -> Vec<ResourceTemplate> {
+        let make = |uri: &str, name: &str, desc: &str| {
+            ResourceTemplate::new(uri, name)
+                .with_description(desc)
+                .with_mime_type("application/json")
+        };
+        vec![
+            make(
+                "traceweave://repo/{repo}/status",
+                "repository_status",
+                "Repository index status and FR-010 drift state",
+            ),
+            make(
+                "traceweave://repo/{repo}/bundle/{bundle_id}",
+                "context_bundle",
+                "Immutable compiled context bundle with provenance",
+            ),
+            make(
+                "traceweave://repo/{repo}/evidence/{evidence_id}",
+                "evidence_record",
+                "Evidence record with full provenance",
+            ),
+            make(
+                "traceweave://repo/{repo}/conflicts",
+                "repository_conflicts",
+                "Open claim and engineering memory conflicts",
+            ),
+            make(
+                "traceweave://repo/{repo}/rules/audit",
+                "rules_audit",
+                "Freshness audit of AGENTS.md, CLAUDE.md, .cursor/rules, and SKILL.md",
+            ),
+        ]
+    }
+
+    pub async fn read_resource_uri(&self, uri: &str) -> Result<ReadResourceResult, McpError> {
+        let started = std::time::Instant::now();
+        let Some(rest) = uri.strip_prefix("traceweave://repo/") else {
+            return Err(McpError::invalid_params(
+                format!("unsupported resource URI {uri:?}; expected traceweave://repo/..."),
+                None,
+            ));
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() < 2 {
+            return Err(McpError::invalid_params(
+                format!("malformed resource URI {uri:?}"),
+                None,
+            ));
+        }
+        let repo_ref = parts[0];
+        let tail = &parts[1..];
+        let out = match tail {
+            ["status"] => {
+                let repo = ccc_service::resolve_repo_ref(&self.ctx.store, repo_ref)
+                    .await
+                    .map_err(|e| McpError::invalid_params(e.message, None))?;
+                ccc_service::status_record(self.app(), &repo)
+                    .await
+                    .map_err(|e| internal(e.message))?
+            }
+            ["conflicts"] => {
+                let repo = ccc_service::resolve_repo_ref(&self.ctx.store, repo_ref)
+                    .await
+                    .map_err(|e| McpError::invalid_params(e.message, None))?;
+                ccc_service::conflicts(self.app(), Some(std::path::Path::new(&repo.root_path)))
+                    .await
+                    .map_err(|e| internal(e.message))?
+            }
+            ["rules", "audit"] => {
+                let repo = ccc_service::resolve_repo_ref(&self.ctx.store, repo_ref)
+                    .await
+                    .map_err(|e| McpError::invalid_params(e.message, None))?;
+                ccc_service::rules_audit_record(self.app(), &repo, None, None, "json")
+                    .await
+                    .map_err(|e| internal(e.message))?
+            }
+            ["bundle", bundle_id] => ccc_service::context_show(self.app(), bundle_id)
+                .await
+                .map_err(|e| McpError::invalid_params(e.message, None))?,
+            ["evidence", evidence_id] => ccc_service::evidence_show(self.app(), evidence_id)
+                .await
+                .map_err(|e| McpError::invalid_params(e.message, None))?,
+            _ => {
+                return Err(McpError::invalid_params(
+                    format!("unknown resource path in {uri:?}"),
+                    None,
+                ))
+            }
+        };
+        let json = out.envelope_json().map_err(|e| internal(e.message))?;
+        self.record_activity(
+            "resources/read",
+            uri,
+            Some(repo_ref.to_string()),
+            started.elapsed().as_millis() as u64,
+            true,
+            false,
+        );
+        Ok(ReadResourceResult::new(vec![ResourceContents::text(
+            json, uri,
+        )]))
+    }
+
+    pub fn prompts_list() -> Vec<Prompt> {
+        vec![
+            Prompt::new(
+                "investigate_bug",
+                Some("Compile provenance-backed context and trace dependencies for a bug report."),
+                Some(vec![
+                    PromptArgument::new("repo")
+                        .with_description("Repository id or path")
+                        .with_required(true),
+                    PromptArgument::new("symptom")
+                        .with_description("Observed bug symptom or failing test")
+                        .with_required(true),
+                ]),
+            ),
+            Prompt::new(
+                "review_pr_impact",
+                Some("Analyze blast-radius impact, affected tests, and stale rules for a PR diff."),
+                Some(vec![
+                    PromptArgument::new("repo")
+                        .with_description("Repository id or path")
+                        .with_required(true),
+                    PromptArgument::new("base")
+                        .with_description("Base git revision (e.g. origin/main)")
+                        .with_required(true),
+                ]),
+            ),
+            Prompt::new(
+                "audit_stale_rules",
+                Some("Audit AGENTS.md, CLAUDE.md, .cursor/rules, and SKILL.md for stale or broken references."),
+                Some(vec![PromptArgument::new("repo")
+                    .with_description("Repository id or path")
+                    .with_required(true)]),
+            ),
+        ]
+    }
+
+    pub fn render_prompt(
+        &self,
+        name: &str,
+        args: Option<&JsonObject>,
+    ) -> Result<GetPromptResult, McpError> {
+        let arg = |k: &str| {
+            args.and_then(|m| m.get(k))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        };
+        let text = match name {
+            "investigate_bug" => format!(
+                "Investigate the bug in repository `{}`: {}.\n\
+                 1. Call `repository_status` to check index freshness.\n\
+                 2. Call `compile_context` with `cache_stable: true` for this symptom.\n\
+                 3. Inspect any `stale` or `conflicted` items before proposing a fix.",
+                arg("repo"),
+                arg("symptom")
+            ),
+            "review_pr_impact" => format!(
+                "Review PR impact in repository `{}` against base `{}`.\n\
+                 1. Call `analyze_change_impact` for `base: {}`.\n\
+                 2. Read `traceweave://repo/{}/rules/audit` to check for stale AGENTS.md/CLAUDE.md rules.\n\
+                 3. Summarize confirmed vs candidate blast radius and affected tests.",
+                arg("repo"),
+                arg("base"),
+                arg("base"),
+                arg("repo")
+            ),
+            "audit_stale_rules" => format!(
+                "Audit agent instruction files in repository `{}`.\n\
+                 1. Read resource `traceweave://repo/{}/rules/audit`.\n\
+                 2. List every `[BROKEN]` and `[STALE]` section with exact line ranges and propose minimal edits.",
+                arg("repo"),
+                arg("repo")
+            ),
+            other => {
+                return Err(McpError::invalid_params(
+                    format!("unknown prompt {other:?}"),
+                    None,
+                ))
+            }
+        };
+        Ok(GetPromptResult::new(vec![PromptMessage::new_text(
+            Role::User,
+            text,
+        )]))
+    }
+
+    /// Streamable HTTP JSON-RPC 2.0 dispatcher mounted at `POST /mcp` (FR-112, ADR-011).
+    pub async fn handle_http_jsonrpc(&self, req: Value) -> Value {
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+        match self.dispatch_http_jsonrpc(method, params).await {
+            Ok(val) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": val }),
+            Err(err) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32602, "message": err.message }
+            }),
+        }
+    }
+
+    async fn dispatch_http_jsonrpc(&self, method: &str, params: Value) -> Result<Value, McpError> {
+        match method {
+            "initialize" => Ok(serde_json::json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {
+                    "tools": {},
+                    "resources": { "subscribe": false, "listChanged": false },
+                    "prompts": { "listChanged": false }
+                },
+                "serverInfo": {
+                    "name": "ccc-mcp",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            })),
+            "notifications/initialized" | "ping" => Ok(serde_json::json!({})),
+            "tools/list" => {
+                let tools: Vec<Value> = TOOL_NAMES
+                    .iter()
+                    .map(|n| serde_json::json!({ "name": n, "annotations": { "readOnlyHint": true } }))
+                    .collect();
+                Ok(serde_json::json!({ "tools": tools }))
+            }
+            "tools/call" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = params.get("arguments").and_then(Value::as_object).cloned();
+                let mut call = CallToolRequestParams::new(name.clone());
+                call.arguments = arguments;
+                let started = std::time::Instant::now();
+                let repo_hint = call
+                    .arguments
+                    .as_ref()
+                    .and_then(|m| m.get("repo"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let out = match name.as_str() {
+                    "repository_status" => self.tool_repository_status(&call).await,
+                    "search_code" => self.tool_search_code(&call).await,
+                    "lookup_symbol" => self.tool_lookup_symbol(&call).await,
+                    "trace_dependencies" => self.tool_trace_dependencies(&call).await,
+                    "compile_context" => self.tool_compile_context(&call).await,
+                    "inspect_evidence" => self.tool_inspect_evidence(&call).await,
+                    "analyze_change_impact" => self.tool_analyze_change_impact(&call).await,
+                    "get_verification_results" => self.tool_verification_results(&call).await,
+                    other => return Err(method_not_found(other)),
+                };
+                let latency_ms = started.elapsed().as_millis() as u64;
+                match out {
+                    Ok(v) => {
+                        let resp = finalize_result(v, self.output_cap)?;
+                        let truncated = resp
+                            .structured_content
+                            .as_ref()
+                            .and_then(|s| s.get("truncated"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        self.record_activity(
+                            "tools/call",
+                            &name,
+                            repo_hint,
+                            latency_ms,
+                            true,
+                            truncated,
+                        );
+                        serde_json::to_value(resp).map_err(|e| internal(e.to_string()))
+                    }
+                    Err(tool_err) => {
+                        self.record_activity(
+                            "tools/call",
+                            &name,
+                            repo_hint,
+                            latency_ms,
+                            false,
+                            false,
+                        );
+                        serde_json::to_value(tool_err).map_err(|e| internal(e.to_string()))
+                    }
+                }
+            }
+            "resources/templates/list" => {
+                let list = Self::resource_templates();
+                serde_json::to_value(serde_json::json!({ "resourceTemplates": list }))
+                    .map_err(|e| internal(e.to_string()))
+            }
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                let res = self.read_resource_uri(uri).await?;
+                serde_json::to_value(res).map_err(|e| internal(e.to_string()))
+            }
+            "prompts/list" => {
+                let list = Self::prompts_list();
+                serde_json::to_value(serde_json::json!({ "prompts": list }))
+                    .map_err(|e| internal(e.to_string()))
+            }
+            "prompts/get" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").and_then(Value::as_object);
+                let res = self.render_prompt(name, args)?;
+                serde_json::to_value(res).map_err(|e| internal(e.to_string()))
+            }
+            other => Err(McpError::invalid_params(
+                format!("unsupported MCP method {other:?}"),
+                None,
+            )),
+        }
     }
 }
 

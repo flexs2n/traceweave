@@ -260,6 +260,7 @@ dependencies = [
  "axum",
  "ccc-config",
  "ccc-domain",
+ "ccc-mcp",
  "ccc-schema",
  "ccc-service",
  "ccc-storage",

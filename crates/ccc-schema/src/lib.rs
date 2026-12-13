@@ -103,6 +103,10 @@ pub struct BundleItem {
     /// Approximate token cost (chars/4); labeled approximate at bundle level.
     pub token_cost: u64,
     pub rank: u64,
+    /// Optional prompt-cache zone (`stable_prefix` or `dynamic_tail`) when
+    /// compiled with `cache_stable = true` (ADR-009, FR-111).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_zone: Option<String>,
     pub provenance: ItemProvenance,
 }
 

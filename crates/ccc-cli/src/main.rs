@@ -159,6 +159,13 @@ enum ContextCommand {
         format: String,
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Order bundle items into a prompt-cache-stable prefix + dynamic tail
+        /// (ADR-009, FR-111).
+        #[arg(long, default_value_t = false)]
+        cache_stable: bool,
+        /// Percentage of budget reserved for Tier-4 memory candidates (0..=50).
+        #[arg(long)]
+        memory_quota_pct: Option<u8>,
     },
     /// Inspect a persisted bundle.
     Show { bundle_id: String },
@@ -454,9 +461,19 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                         budget,
                         format,
                         repo,
+                        cache_stable,
+                        memory_quota_pct,
                     } => emit(
-                        ccc_service::context_compile(&ctx, repo.as_deref(), task, *budget, format)
-                            .await?,
+                        ccc_service::context_compile_with_options(
+                            &ctx,
+                            repo.as_deref(),
+                            task,
+                            *budget,
+                            format,
+                            *cache_stable,
+                            *memory_quota_pct,
+                        )
+                        .await?,
                         cli.json,
                     ),
                     ContextCommand::Show { bundle_id } => {

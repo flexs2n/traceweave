@@ -281,6 +281,8 @@ impl<'a> EvalRunner<'a> {
                     weights_override: weights_override.cloned(),
                     history_scores: None,
                     traversal_depth: None,
+                    memory_quota_pct: None,
+                    cache_stable: false,
                 })
                 .await?;
 

@@ -204,6 +204,14 @@ pub struct CompileRequest {
     /// Optional dependency traversal depth limit (from `IndexingConfig::traversal_depth`).
     /// Defaults to 3 when `None`.
     pub traversal_depth: Option<u32>,
+    /// Reserved percentage of `budget_tokens` protected for Tier-4 memory
+    /// candidates when present (SDD §13.4.1, resolving dogfood D-6).
+    /// Defaults to `10` (10%) when `None`; set `Some(0)` to disable.
+    pub memory_quota_pct: Option<u8>,
+    /// When `true`, partitions selected items into a deterministic
+    /// `stable_prefix` zone (immutable/stable context sorted canonically) and
+    /// a `dynamic_tail` zone for LLM prompt caching (ADR-009, FR-111).
+    pub cache_stable: bool,
 }
 
 pub struct ContextCompiler<'a> {
@@ -396,9 +404,11 @@ impl<'a> ContextCompiler<'a> {
         });
 
         // Budget selection: greedy marginal utility (score/token), duplicate
-        // penalization, explicit omissions (TIS §9.4, §13.7).
+        // penalization, reserved Tier-4 memory quota (SDD §13.4.1, D-6), and
+        // explicit omissions (TIS §9.4, §13.7).
+        let memory_quota_pct = request.memory_quota_pct.unwrap_or(10).min(50);
         let (selected, omissions, stopping_reason) =
-            select_within_budget(&candidates, request.budget_tokens);
+            select_within_budget(&candidates, request.budget_tokens, memory_quota_pct);
 
         // FR-060: conflicted evidence touching the selected items ships in
         // the bundle's conflicts section with both sides + scope; conflicted
@@ -415,6 +425,21 @@ impl<'a> ContextCompiler<'a> {
         let mut estimated_tokens: u64 = 0;
         for (rank, c) in selected.iter().enumerate() {
             estimated_tokens = estimated_tokens.saturating_add(c.token_cost);
+            let cache_zone = if request.cache_stable {
+                let is_stable = c.evidence_status != "stale"
+                    && c.evidence_status != "conflicted"
+                    && matches!(
+                        c.channel,
+                        Channel::Memory | Channel::Symbol | Channel::Dependency(_)
+                    );
+                Some(if is_stable {
+                    "stable_prefix".to_string()
+                } else {
+                    "dynamic_tail".to_string()
+                })
+            } else {
+                None
+            };
             items.push(BundleItem {
                 position: rank as u64,
                 entity_id: c.entity_id.clone(),
@@ -428,6 +453,7 @@ impl<'a> ContextCompiler<'a> {
                 evidence_status: c.evidence_status.clone(),
                 token_cost: c.token_cost,
                 rank: rank as u64,
+                cache_zone,
                 provenance: ItemProvenance {
                     repository_id: request.repository_id.to_string(),
                     snapshot_id: active.snapshot_id.to_string(),
@@ -437,6 +463,37 @@ impl<'a> ContextCompiler<'a> {
                     resolution_status: c.resolution_status.clone(),
                 },
             });
+        }
+        // ADR-009 / FR-111: prompt-cache-stable two-zone ordering.
+        if request.cache_stable {
+            items.sort_by(|a, b| {
+                let za = if a.cache_zone.as_deref() == Some("stable_prefix") {
+                    0u8
+                } else {
+                    1u8
+                };
+                let zb = if b.cache_zone.as_deref() == Some("stable_prefix") {
+                    0u8
+                } else {
+                    1u8
+                };
+                za.cmp(&zb).then_with(|| {
+                    if za == 0 {
+                        // Stable prefix: canonical order independent of task phrasing.
+                        a.item_kind
+                            .cmp(&b.item_kind)
+                            .then(a.path.cmp(&b.path))
+                            .then(a.entity_id.cmp(&b.entity_id))
+                            .then(a.provenance.content_hash.cmp(&b.provenance.content_hash))
+                    } else {
+                        // Dynamic tail: preserve relevance rank.
+                        a.rank.cmp(&b.rank)
+                    }
+                })
+            });
+            for (pos, item) in items.iter_mut().enumerate() {
+                item.position = pos as u64;
+            }
         }
 
         let task = TaskDto {
@@ -921,6 +978,7 @@ fn features_for(c: &Candidate) -> Features {
 fn select_within_budget(
     candidates: &[Candidate],
     budget_tokens: u64,
+    memory_quota_pct: u8,
 ) -> (Vec<Candidate>, Vec<BundleOmission>, String) {
     let max_score = candidates
         .iter()
@@ -928,6 +986,20 @@ fn select_within_budget(
         .fold(f64::MIN, f64::max)
         .max(0.0);
     let high_threshold = 0.5 * max_score;
+
+    // SDD §13.4.1 / D-6: protect a slice of budget for Tier-4 memory when
+    // memory candidates exist; when none exist, reserved_for_memory is 0 so
+    // bundles remain byte-identical to pre-quota behavior.
+    let memory_demand: u64 = candidates
+        .iter()
+        .filter(|c| c.channel == Channel::Memory)
+        .map(|c| c.token_cost)
+        .sum();
+    let reserved_for_memory = if memory_demand == 0 || memory_quota_pct == 0 {
+        0
+    } else {
+        (budget_tokens.saturating_mul(memory_quota_pct as u64) / 100).min(memory_demand)
+    };
 
     let utility = |c: &Candidate, selected_files: &HashSet<String>| {
         let dup = if selected_files.contains(&c.path) {
@@ -985,7 +1057,12 @@ fn select_within_budget(
             });
             let best = tier_indices.remove(0);
             let c = &ordered[best];
-            if c.token_cost <= remaining_budget {
+            let effective_budget = if tier < 4 {
+                remaining_budget.saturating_sub(reserved_for_memory)
+            } else {
+                remaining_budget
+            };
+            if c.token_cost <= effective_budget {
                 remaining_budget -= c.token_cost;
                 selected_files.insert(c.path.clone());
                 selected.push(c.clone());
@@ -1225,6 +1302,8 @@ fn smoke_run_app() { run_app(); }
             weights_override: None,
             history_scores: None,
             traversal_depth: None,
+            memory_quota_pct: None,
+            cache_stable: false,
         };
         let first = compiler.compile(&request).await.unwrap();
         let second = compiler.compile(&request).await.unwrap();
@@ -1289,6 +1368,8 @@ fn smoke_run_app() { run_app(); }
             weights_override: None,
             history_scores: None,
             traversal_depth: None,
+            memory_quota_pct: None,
+            cache_stable: false,
         };
         let bundle = compiler.compile(&request).await.unwrap();
         assert!(
@@ -1349,6 +1430,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: None,
                 history_scores: None,
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1392,6 +1475,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: None,
                 history_scores: None,
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1403,6 +1488,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: None,
                 history_scores: Some(history.clone()),
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1426,6 +1513,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: Some(weighted.clone()),
                 history_scores: Some(history),
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1437,6 +1526,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: Some(weighted),
                 history_scores: None,
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1503,6 +1594,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: None,
                 history_scores: None,
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1555,6 +1648,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: None,
                 history_scores: None,
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1588,6 +1683,8 @@ fn smoke_run_app() { run_app(); }
                 weights_override: None,
                 history_scores: None,
                 traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: false,
             })
             .await
             .unwrap();
@@ -1596,5 +1693,112 @@ fn smoke_run_app() { run_app(); }
         // The markdown renders the conflicts section.
         let md = bundle_markdown(&bundle);
         assert!(md.contains("## Conflicts"));
+    }
+
+    #[tokio::test]
+    async fn reserved_memory_quota_prevents_tier4_starvation() {
+        let fx = fixture_with_files(&[
+            ("src/lib.rs", LIB),
+            ("src/util.rs", UTIL),
+            ("tests/smoke.rs", TESTS),
+        ])
+        .await;
+        index_fixture(&fx).await;
+        let repo_id = fx.repo.repository_id;
+        let snap = SnapshotId::generate();
+        let mem = memory_record(
+            repo_id,
+            snap,
+            "read_config invariant",
+            "Always normalize paths.",
+            ClaimStatus::Candidate,
+        );
+        fx.memories.insert_memory(&mem, &[]).await.unwrap();
+
+        let search_backend = ccc_search::FtsSearchBackend::new(&*fx.store, &*fx.store, &*fx.store);
+        let compiler = ContextCompiler::new(
+            &*fx.store,
+            &fx.evidence,
+            &fx.memories,
+            &*fx.store,
+            &fx.artifacts,
+            &search_backend,
+            &HeuristicNormalizer,
+        );
+        // Tight budget where source alone would consume the whole budget.
+        let with_quota = compiler
+            .compile(&CompileRequest {
+                repository_id: repo_id,
+                task_text: "read_config run_app invariant".into(),
+                budget_tokens: 90,
+                weights_override: None,
+                history_scores: None,
+                traversal_depth: None,
+                memory_quota_pct: Some(25),
+                cache_stable: false,
+            })
+            .await
+            .unwrap();
+        assert!(
+            with_quota.items.iter().any(|i| i.channel == "memory"),
+            "reserved quota must let tier-4 memory survive tight budgets: {:?}",
+            with_quota.items
+        );
+        assert!(with_quota.estimated_tokens <= with_quota.budget_tokens);
+    }
+
+    #[tokio::test]
+    async fn cache_stable_ordering_places_stable_prefix_before_dynamic_tail() {
+        let fx = fixture_with_files(&[("src/lib.rs", LIB), ("src/util.rs", UTIL)]).await;
+        index_fixture(&fx).await;
+        let repo_id = fx.repo.repository_id;
+        // Mark one symbol stale so it lands in dynamic_tail.
+        let claims = fx.evidence.list_claims(repo_id).await.unwrap();
+        let target = claims
+            .iter()
+            .find(|c| c.text.contains("crate::util::read_config"))
+            .unwrap();
+        fx.evidence
+            .mark_claims_stale(&[target.claim_id], &now_rfc3339())
+            .await
+            .unwrap();
+
+        let search_backend = ccc_search::FtsSearchBackend::new(&*fx.store, &*fx.store, &*fx.store);
+        let compiler = ContextCompiler::new(
+            &*fx.store,
+            &fx.evidence,
+            &fx.memories,
+            &*fx.store,
+            &fx.artifacts,
+            &search_backend,
+            &HeuristicNormalizer,
+        );
+        let bundle = compiler
+            .compile(&CompileRequest {
+                repository_id: repo_id,
+                task_text: "read_config run_app".into(),
+                budget_tokens: 4000,
+                weights_override: None,
+                history_scores: None,
+                traversal_depth: None,
+                memory_quota_pct: None,
+                cache_stable: true,
+            })
+            .await
+            .unwrap();
+        assert!(bundle.items.iter().all(|i| i.cache_zone.is_some()));
+        // All stable_prefix items must precede all dynamic_tail items.
+        let mut seen_dynamic = false;
+        for item in &bundle.items {
+            if item.cache_zone.as_deref() == Some("dynamic_tail") {
+                seen_dynamic = true;
+            } else if seen_dynamic {
+                panic!(
+                    "stable_prefix item appeared after dynamic_tail: {:?}",
+                    bundle.items
+                );
+            }
+        }
+        assert!(seen_dynamic, "stale item should be placed in dynamic_tail");
     }
 }

@@ -25,7 +25,10 @@ mod snapshot;
 mod trace;
 mod verify;
 
-pub use context::{context_compile, context_compile_record, context_diff, context_show};
+pub use context::{
+    context_compile, context_compile_record, context_compile_record_with_options,
+    context_compile_with_options, context_diff, context_show,
+};
 pub use eval::{eval_run, eval_run_job_key, eval_run_record, eval_show};
 pub use evidence::{evidence_list, evidence_show};
 pub use export::export_data;

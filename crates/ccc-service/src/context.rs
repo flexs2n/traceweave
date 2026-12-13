@@ -17,9 +17,30 @@ pub async fn context_compile(
     budget: u64,
     format: &str,
 ) -> Result<OpOutput, CccError> {
+    context_compile_with_options(ctx, repo_path, task, budget, format, false, None).await
+}
+
+pub async fn context_compile_with_options(
+    ctx: &AppContext,
+    repo_path: Option<&std::path::Path>,
+    task: &str,
+    budget: u64,
+    format: &str,
+    cache_stable: bool,
+    memory_quota_pct: Option<u8>,
+) -> Result<OpOutput, CccError> {
     let store = &ctx.store;
     let repo = resolve_repo(store, repo_path).await?;
-    context_compile_record(ctx, &repo, task, budget, format).await
+    context_compile_record_with_options(
+        ctx,
+        &repo,
+        task,
+        budget,
+        format,
+        cache_stable,
+        memory_quota_pct,
+    )
+    .await
 }
 
 /// The compile operation against an already-resolved repository record
@@ -30,6 +51,18 @@ pub async fn context_compile_record(
     task: &str,
     budget: u64,
     format: &str,
+) -> Result<OpOutput, CccError> {
+    context_compile_record_with_options(ctx, repo, task, budget, format, false, None).await
+}
+
+pub async fn context_compile_record_with_options(
+    ctx: &AppContext,
+    repo: &RepositoryRecord,
+    task: &str,
+    budget: u64,
+    format: &str,
+    cache_stable: bool,
+    memory_quota_pct: Option<u8>,
 ) -> Result<OpOutput, CccError> {
     let store = &ctx.store;
     let artifacts = &*ctx.artifacts;
@@ -70,6 +103,8 @@ pub async fn context_compile_record(
             weights_override: None,
             history_scores: Some(history_scores),
             traversal_depth,
+            memory_quota_pct,
+            cache_stable,
         })
         .await
     {

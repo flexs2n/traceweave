@@ -111,6 +111,26 @@ pub async fn context_compile_record_with_options(
     {
         Ok(bundle) => {
             let compile_latency_ms = compile_started.elapsed().as_millis() as u64;
+            let stale_count = bundle
+                .items
+                .iter()
+                .filter(|i| i.evidence_status == "stale" || i.evidence_status == "conflicted")
+                .count();
+            // OpenTelemetry GenAI semantic conventions (Step 7 T5, PRD §16.5, SDD §24.3).
+            // Never logs source content (TIS §18).
+            tracing::info!(
+                target: "ccc.genai",
+                gen_ai_operation_name = "compile_context",
+                gen_ai_system = "traceweave",
+                ccc_bundle_id = %bundle.bundle_id,
+                ccc_snapshot_id = %bundle.snapshot_id,
+                ccc_token_cost = bundle.estimated_tokens,
+                ccc_budget_tokens = bundle.budget_tokens,
+                ccc_stale_count = stale_count,
+                ccc_cache_stable = cache_stable,
+                ccc_latency_ms = compile_latency_ms,
+                "compiled context bundle"
+            );
             let payload = serde_json::json!({
                 "bundle_id": bundle.bundle_id,
                 "latency_ms": compile_latency_ms,

@@ -1,6 +1,6 @@
 # traceweave / ccc
 
-Change-aware context compiler — Step 4 (integration layer: service, REST, MCP).
+Change-aware context compiler — **Step 5** (multi-language core, `AGENTS.md`/`CLAUDE.md` freshness audit, prompt-cache-stable compilation, modern MCP, and viral PR/Proof Cards).
 
 `ccc` indexes a git repository into immutable, content-addressed snapshots,
 extracts Rust symbols and name-level relationships with Tree-sitter, and
@@ -27,7 +27,7 @@ Everything runs locally; no LLM calls are made in this build
   restricted to offline ML/eval in later steps).
 - **SQLx + SQLite** with WAL; FTS5 for the derived lexical index (verified
   available in the bundled build — plan risk R1 resolved by smoke test).
-- **Tree-sitter** (`tree-sitter-rust`) for symbol/reference extraction.
+- **Tree-sitter** (`tree-sitter-rust`, `tree-sitter-typescript`, `tree-sitter-javascript`, `tree-sitter-python`, `tree-sitter-go`) for polyglot symbol/reference extraction.
 - **BLAKE3** content addressing: files, parsed artifacts, manifests, bundles,
   verification reports, evaluation suites.
 - **Tokio** bounded-concurrency parsing; single serialized writer connection.
@@ -52,6 +52,7 @@ Everything runs locally; no LLM calls are made in this build
 | `ccc-verification` | execution policies, test selection, authorized executor, evidence revalidation |
 | `ccc-evaluation` | offline retrieval/integrity harness over hashed suites |
 | `ccc-jobs` | idempotent job records (TIS §15.1 state machine) |
+| `ccc-cards` | deterministic SVG/HTML Proof Cards & GitHub PR Impact/Freshness Cards |
 | `ccc-service` | the shared operation layer (one home per operation; SDD §16.1) |
 | `ccc-api` | Axum REST `/v1` router + OpenAPI over `ccc-service` (FR-093) |
 | `ccc-mcp` | rmcp stdio server, 8 read/analysis tools (FR-094, TIS §13.5) |

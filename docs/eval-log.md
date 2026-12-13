@@ -247,3 +247,13 @@ only, never in `BundleDto`.
   (`-d @file`). The MCP stdio smoke ran the real initialize → tools/list →
   tools/call handshake against the built binary; the API integration tests
   exercise the router in-process (D-3 locked-executable note).
+
+
+---
+
+## Step 5 (2026-12-13, agent-native virality, multi-language core & modern MCP)
+
+- **D-6 (resolved in Step 5 T3):** Tier-4 memory candidates were previously starved under tight 2,500–4,000 token budgets because Tiers 0–3 consumed 100% of the budget before Tier 4 was visited. `select_within_budget` now protects a configurable reserved slice (`memory_quota_pct`, default 10% capped to actual Tier-4 memory demand; `0` when no memory candidates exist so empty-memory bundles stay 100% byte-identical). Pinned by `reserved_memory_quota_prevents_tier4_starvation`.
+- **D-10 (fixed in Step 5 T1):** `ccc_jobs::finish_success` previously transitioned `state` to `Succeeded` before calling `set_job_payload`, creating a race where polling REST clients observed `state: "succeeded"` with `payload_json: null`. Payload persistence now commits strictly before the `Succeeded` state transition.
+- **ADR-009 (`--cache-stable`):** Opt-in two-zone canonical ordering (`stable_prefix` + `dynamic_tail`) preserves the exact selected item set while maximizing LLM prompt-cache hit rates. Default `cache_stable = false` keeps pre-Step-5 bundles and hashes byte-identical.
+- **Multi-language & virality additions (no weight change):** `policy-v1` weights remain unchanged; TypeScript/TSX/JavaScript, Python, and Go Tree-sitter extractors, `ccc rules audit` (`AGENTS.md`/`CLAUDE.md`/`.cursor/rules`/`SKILL.md`), REST v2 parity, Streamable HTTP `/mcp` + Resources + Prompts, `ccc mcp install` / `ccc hooks install`, and `ccc-cards` (`ccc card` + `action/action.yml`) all ship with zero warnings under `scripts/check.ps1`.

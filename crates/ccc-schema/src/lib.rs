@@ -345,6 +345,7 @@ mod tests {
             evidence_status: "candidate".into(),
             token_cost: 8,
             rank: 0,
+            cache_zone: None,
             provenance: ItemProvenance {
                 repository_id: "repo-1".into(),
                 snapshot_id: "snap-1".into(),

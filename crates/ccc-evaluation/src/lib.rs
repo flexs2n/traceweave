@@ -280,6 +280,7 @@ impl<'a> EvalRunner<'a> {
                     budget_tokens: case.budget,
                     weights_override: weights_override.cloned(),
                     history_scores: None,
+                    traversal_depth: None,
                 })
                 .await?;
 

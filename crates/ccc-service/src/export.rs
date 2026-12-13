@@ -12,7 +12,13 @@ pub async fn export_data(
 ) -> Result<OpOutput, CccError> {
     let store: &ccc_storage::SqliteStore = &ctx.store;
     let repo = resolve_repo(store, repo_path).await?;
-    let repositories = vec![repo.clone()];
+    // Portable exports never leak local filesystem paths (`root_path`).
+    let mut repo_val = serde_json::to_value(&repo)
+        .map_err(|e| CccError::internal_error(format!("repo export serialization: {e}")))?;
+    if let Some(obj) = repo_val.as_object_mut() {
+        obj.remove("root_path");
+    }
+    let repositories = vec![repo_val];
     let claims = store.list_claims(repo.repository_id).await?;
     let evidence = store.list_evidence(repo.repository_id).await?;
     let memories = store.list_memories(repo.repository_id).await?;

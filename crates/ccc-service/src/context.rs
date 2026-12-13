@@ -59,6 +59,9 @@ pub async fn context_compile_record(
         .log_name_status(&root, 200)
         .map(|log| ccc_repository::history_recency_millis(&log))
         .unwrap_or_default();
+    let traversal_depth = ccc_config::load_config(&ctx.data_dir)
+        .ok()
+        .map(|c| c.indexing().traversal_depth);
     match compiler
         .compile(&CompileRequest {
             repository_id: repo.repository_id,
@@ -66,6 +69,7 @@ pub async fn context_compile_record(
             budget_tokens: budget,
             weights_override: None,
             history_scores: Some(history_scores),
+            traversal_depth,
         })
         .await
     {

@@ -201,6 +201,9 @@ pub struct CompileRequest {
     /// `history_recency_millis`). `None`/empty means no history data; with
     /// the default `w_h = 0` bundles stay byte-identical either way.
     pub history_scores: Option<BTreeMap<String, u64>>,
+    /// Optional dependency traversal depth limit (from `IndexingConfig::traversal_depth`).
+    /// Defaults to 3 when `None`.
+    pub traversal_depth: Option<u32>,
 }
 
 pub struct ContextCompiler<'a> {
@@ -297,6 +300,7 @@ impl<'a> ContextCompiler<'a> {
                 &symbol_by_id,
                 &file_by_id,
                 &mut seen_entities,
+                request.traversal_depth.unwrap_or(3),
             )
             .await?;
         candidates.extend(dep_candidates);
@@ -620,6 +624,7 @@ impl<'a> ContextCompiler<'a> {
 
     /// Dependency-graph traversal (default depth 3, bounded) plus incoming
     /// `tests` edges. Both directions are traversed: callees and callers.
+    #[allow(clippy::too_many_arguments)]
     async fn dependency_candidates(
         &self,
         repository_id: RepositoryId,
@@ -628,8 +633,8 @@ impl<'a> ContextCompiler<'a> {
         symbol_by_id: &HashMap<SymbolId, SymbolRecord>,
         file_by_id: &HashMap<FileId, FileRecord>,
         seen: &mut HashSet<String>,
+        depth_limit: u32,
     ) -> StoreResult<(Vec<Candidate>, Vec<DependencyPathEdge>)> {
-        let depth_limit = 3u32;
         let mut candidates = Vec::new();
         let mut visited: HashSet<SymbolId> = HashSet::new();
         let mut frontier: Vec<SymbolId> = seeds.to_vec();
@@ -1219,6 +1224,7 @@ fn smoke_run_app() { run_app(); }
             budget_tokens: 2000,
             weights_override: None,
             history_scores: None,
+            traversal_depth: None,
         };
         let first = compiler.compile(&request).await.unwrap();
         let second = compiler.compile(&request).await.unwrap();
@@ -1282,6 +1288,7 @@ fn smoke_run_app() { run_app(); }
             budget_tokens: 40,
             weights_override: None,
             history_scores: None,
+            traversal_depth: None,
         };
         let bundle = compiler.compile(&request).await.unwrap();
         assert!(
@@ -1341,6 +1348,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: None,
                 history_scores: None,
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1383,6 +1391,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: None,
                 history_scores: None,
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1393,6 +1402,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: None,
                 history_scores: Some(history.clone()),
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1415,6 +1425,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: Some(weighted.clone()),
                 history_scores: Some(history),
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1425,6 +1436,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: Some(weighted),
                 history_scores: None,
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1490,6 +1502,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: None,
                 history_scores: None,
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1541,6 +1554,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: None,
                 history_scores: None,
+                traversal_depth: None,
             })
             .await
             .unwrap();
@@ -1573,6 +1587,7 @@ fn smoke_run_app() { run_app(); }
                 budget_tokens: 4000,
                 weights_override: None,
                 history_scores: None,
+                traversal_depth: None,
             })
             .await
             .unwrap();

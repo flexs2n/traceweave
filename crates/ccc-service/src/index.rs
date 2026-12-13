@@ -34,10 +34,10 @@ pub async fn index_repo_record(
 ) -> Result<OpOutput, CccError> {
     let store = &ctx.store;
     let artifacts = &*ctx.artifacts;
-    let cfg = ccc_config::load_config(&ccc_config::resolve_data_dir(None))?;
+    let cfg = ccc_config::load_config(&ctx.data_dir)?;
     let key = match external_key {
         Some(k) => k.to_string(),
-        None => index_job_key(repo, full, snapshot_id).await?,
+        None => index_job_key(&ctx.data_dir, repo, full, snapshot_id).await?,
     };
     let job = jobs::begin_job(&**store, repo.repository_id, "index", &key, None).await?;
 
@@ -107,11 +107,12 @@ pub async fn index_repo_record(
 /// while a changed tree is a genuinely new request. Single source for the
 /// synchronous op and the async submit path (T4).
 pub async fn index_job_key(
+    data_dir: &std::path::Path,
     repo: &RepositoryRecord,
     full: bool,
     snapshot_id: Option<&str>,
 ) -> Result<String, CccError> {
-    let cfg = ccc_config::load_config(&ccc_config::resolve_data_dir(None))?;
+    let cfg = ccc_config::load_config(data_dir)?;
     let root = PathBuf::from(&repo.root_path);
     let head = GitCli.rev_parse_head(&root)?.unwrap_or_default();
     let dirty = !GitCli.status_porcelain(&root)?.is_empty();

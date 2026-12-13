@@ -65,6 +65,12 @@ pub async fn finish_success(
 ) -> StoreResult<JobRecord> {
     validate_transition(job.state, JobState::Succeeded)?;
     let now = now_rfc3339();
+    // Persist the payload BEFORE flipping the job to `succeeded` so polling
+    // readers never observe a terminal `succeeded` state with `payload_json: null`.
+    if let Some(payload) = payload_json {
+        job.payload_json = Some(payload.to_string());
+        store.set_job_payload(job.job_id, payload).await?;
+    }
     store
         .update_job_state(
             job.job_id,
@@ -75,10 +81,6 @@ pub async fn finish_success(
             None,
         )
         .await?;
-    if let Some(payload) = payload_json {
-        job.payload_json = Some(payload.to_string());
-        store.set_job_payload(job.job_id, payload).await?;
-    }
     Ok(JobRecord {
         state: JobState::Succeeded,
         finished_at: Some(now),

@@ -15,7 +15,7 @@ pub async fn repo_add(
     let store = &ctx.store;
     let artifacts: &dyn ArtifactStore = &*ctx.artifacts;
     let _ = artifacts;
-    let cfg = ccc_config::load_config(&ccc_config::resolve_data_dir(None))?;
+    let cfg = ccc_config::load_config(&ctx.data_dir)?;
     let config_hash = cfg.indexing().configuration_hash()?;
 
     // Registration itself is idempotent per root path; the job ledger then

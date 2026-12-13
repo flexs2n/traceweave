@@ -473,7 +473,13 @@ async fn repository_index(
     let job = match &key {
         Some(k) => ccc_service::begin_job(&state.ctx.store, repo.repository_id, "index", k).await?,
         None => {
-            let k = ccc_service::index_job_key(&repo, req.full, req.snapshot.as_deref()).await?;
+            let k = ccc_service::index_job_key(
+                &state.ctx.data_dir,
+                &repo,
+                req.full,
+                req.snapshot.as_deref(),
+            )
+            .await?;
             ccc_service::begin_job(&state.ctx.store, repo.repository_id, "index", &k).await?
         }
     };

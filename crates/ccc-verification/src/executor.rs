@@ -379,13 +379,13 @@ mod tests {
     #[cfg(target_os = "windows")]
     const FAIL_CMD: &str = "cmd /c exit 3";
     #[cfg(target_os = "windows")]
-    const SLEEP_CMD: &str = "cmd /c ping -n 60 127.0.0.1";
+    const SLEEP_CMD: &str = "powershell -NoProfile -Command Start-Sleep -Seconds 60";
     #[cfg(target_os = "windows")]
     const BIG_OUTPUT_CMD: &str = "cmd /c path";
     #[cfg(target_os = "windows")]
     const OK_PREFIX: &str = "cmd /c exit";
     #[cfg(target_os = "windows")]
-    const SLEEP_PREFIX: &str = "cmd /c ping";
+    const SLEEP_PREFIX: &str = "powershell -NoProfile -Command Start-Sleep";
     #[cfg(target_os = "windows")]
     const BIG_OUTPUT_PREFIX: &str = "cmd /c path";
     #[cfg(not(target_os = "windows"))]
@@ -479,7 +479,7 @@ mod tests {
     #[tokio::test]
     async fn disallowlist_wins_over_allowlist() {
         let mut policy = exec_policy(&[SLEEP_PREFIX]);
-        policy.disallowlist = vec!["cmd /c ping -n 60".into()];
+        policy.disallowlist = vec![SLEEP_CMD.into()];
         let (dto, _record) = execute_check(
             &repo_root(),
             &policy,

@@ -541,6 +541,17 @@ enum EvalCommand {
     },
     /// Show one recorded evaluation run.
     Show { run_id: String },
+    /// Run ADR-008 gated offline policy optimizer and emit a candidate `[weights]` TOML
+    /// (never auto-promoted; enforces held-out anti-overfit gate).
+    Tune {
+        #[arg(long)]
+        suite: String,
+        /// Optional output path to write the candidate `[weights]` TOML file.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1089,6 +1100,15 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                     EvalCommand::Show { run_id } => {
                         emit(ccc_service::eval_show(&ctx, run_id).await?, cli.json)
                     }
+                    EvalCommand::Tune {
+                        suite,
+                        output,
+                        repo,
+                    } => emit(
+                        ccc_service::eval_tune(&ctx, repo.as_deref(), suite, output.as_deref())
+                            .await?,
+                        cli.json,
+                    ),
                 },
                 Command::Snapshot { command } => match command {
                     SnapshotCommand::Diff { a, b } => {

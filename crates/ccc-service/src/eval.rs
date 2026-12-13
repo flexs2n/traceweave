@@ -221,3 +221,61 @@ pub async fn eval_show(ctx: &AppContext, run_id: &str) -> Result<OpOutput, CccEr
     });
     output(&data, ccc_schema::EnvelopeMeta::default(), human)
 }
+
+/// Runs the ADR-008 gated offline adaptive policy optimizer and optionally
+/// writes the candidate `[weights]` TOML file (never auto-promoted).
+pub async fn eval_tune(
+    ctx: &AppContext,
+    repo_path: Option<&std::path::Path>,
+    suite_name: &str,
+    output_path: Option<&std::path::Path>,
+) -> Result<OpOutput, CccError> {
+    let store = &ctx.store;
+    let repo = resolve_repo(store, repo_path).await?;
+    let cfg = ccc_config::load_config(&ctx.data_dir)?;
+    let config_hash = cfg.indexing().configuration_hash()?;
+    let suite_path = ccc_evaluation::resolve_suite_path(&ctx.data_dir, suite_name)?;
+    let suite = ccc_evaluation::load_suite(&suite_path)?;
+    let search = FtsSearchBackend::new(&**store, &**store, &**store);
+    let runner = ccc_evaluation::EvalRunner::new(
+        &**store,
+        &**store,
+        &**store,
+        &**store,
+        &*ctx.artifacts,
+        &search,
+        &**store,
+    );
+    let report = ccc_evaluation::tune_policy(&runner, &repo, &suite, &config_hash).await?;
+    if let Some(path) = output_path {
+        std::fs::write(path, &report.candidate_toml).map_err(|e| {
+            CccError::internal_error(format!(
+                "cannot write candidate policy {}: {e}",
+                path.display()
+            ))
+        })?;
+    }
+    let mut human = format!(
+        "ADR-008 Policy Tune — suite {:?} ({} trials, promoted=false)\n",
+        report.suite_name, report.trials_evaluated
+    );
+    human.push_str(&format!(
+        "  baseline policy:  {} (tuning recall={}ms, held_out recall={}ms, stale={}ms)\n",
+        report.baseline_policy_hash,
+        report.baseline_tuning.recall_millis,
+        report.baseline_held_out.recall_millis,
+        report.baseline_held_out.stale_rate_millis
+    ));
+    human.push_str(&format!(
+        "  candidate policy: {} (tuning recall={}ms, held_out recall={}ms, stale={}ms, gate_passed={})\n",
+        report.candidate_policy_hash,
+        report.candidate_tuning.recall_millis,
+        report.candidate_held_out.recall_millis,
+        report.candidate_held_out.stale_rate_millis,
+        report.held_out_gate_passed
+    ));
+    if let Some(path) = output_path {
+        human.push_str(&format!("  wrote candidate TOML: {}\n", path.display()));
+    }
+    output(&report, meta_for(&repo, None, None), human)
+}

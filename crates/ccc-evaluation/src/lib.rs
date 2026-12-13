@@ -12,6 +12,11 @@
 //! TIS §19.4). Integrity checks are built in: content the suite marks
 //! forbidden (excluded paths) must never appear in a bundle.
 
+pub mod optimizer;
+pub use optimizer::{
+    held_out_gate_passes, objective_score, render_weights_toml, tune_policy, PolicyCandidateReport,
+};
+
 use ccc_context_compiler::{
     policy_weights_millis, CompileRequest, ContextCompiler, HeuristicNormalizer,
     RETRIEVAL_POLICY_VERSION,

@@ -1,338 +1,245 @@
-# traceweave / ccc
+<div align="center">
 
-Change-aware context compiler — **Step 7** (SCIP semantic indexing `ccc-scip`, pluggable model tokenizers, local zero-API-key semantic retrieval, git worktree awareness & subagent handoff packs, OTel GenAI tracing, offline SWE-bench/ContextBench runner, embedded 8-view workbench `ccc ui`, SSE `/v1/events`, `ccc-watch`, OS/OCI sandboxing, polyglot Tree-sitter, `AGENTS.md`/`CLAUDE.md` audit, modern MCP, and viral PR/Proof Cards).
+# TraceWeave (`ccc`)
 
-`ccc` indexes a git repository into immutable, content-addressed snapshots,
-extracts Rust symbols and name-level relationships with Tree-sitter, and
-compiles token-budgeted, provenance-carrying context bundles for engineering
-tasks. Step 2 closed the loop: *change → predicted impact → verification
-under an explicit execution policy → scoped evidence revalidation*, plus an
-offline evaluation harness. Step 3 adds the persistent engineering memory:
-human-authored records with provenance and immutable history (FR-032),
-agent-finding capture from failed authorized runs — always `candidate`
-(FR-033, FR-080), conservative contradiction detection with both sides kept
-inspectable (FR-034), memory FTS search (FR-035), a memory retrieval channel
-in the compiler, conflict-aware bundles (FR-060), and a freshness projection
-where linked memories follow their claims' statuses with recorded causes
-(FR-043). Step 4 exposes it all through integrations (SDD §16, TIS §13/§20.1):
-every operation now lives once in a shared **service layer** consumed by the
-CLI, the REST API (`ccc serve`, FR-093), and a read/analysis MCP server
-(`ccc mcp`, FR-094) — evidence and freshness semantics are never duplicated.
-Everything runs locally; no LLM calls are made in this build
-(NFR-012: provider boundary is an explicit opt-in extension point).
+**Change-Aware Context Compiler & Engineering Freshness Engine for AI Coding Agents**
 
-## Stack
+[![CI](https://img.shields.io/github/actions/workflow/status/traceweave/traceweave/ci.yml?branch=main&label=CI&style=flat-square)](.github/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/rust-2021%20%7C%20unsafe__code%3Dforbid-orange?style=flat-square&logo=rust)](Cargo.toml)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20Streamable%20HTTP-blue?style=flat-square)](crates/ccc-mcp)
+[![Tests](https://img.shields.io/badge/tests-181%20passing%20%7C%2023%20crates-brightgreen?style=flat-square)](scripts/check.ps1)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey?style=flat-square)](LICENSE)
 
-- **Rust (edition 2021), primary language** (TIS §2 amendment — Python is
-  restricted to offline ML/eval in later steps).
-- **SQLx + SQLite** with WAL; FTS5 for the derived lexical index (verified
-  available in the bundled build — plan risk R1 resolved by smoke test).
-- **Tree-sitter** (`tree-sitter-rust`, `tree-sitter-typescript`, `tree-sitter-javascript`, `tree-sitter-python`, `tree-sitter-go`) for polyglot symbol/reference extraction.
-- **BLAKE3** content addressing: files, parsed artifacts, manifests, bundles,
-  verification reports, evaluation suites.
-- **Tokio** bounded-concurrency parsing; single serialized writer connection.
+*Single static Rust binary · Local-first SQLite + FTS5 + BLAKE3 · Zero cloud account · Zero API keys required*
 
-## Workspace layout (TIS §21)
+[30-Second Quick Start](#-30-second-quick-start) · [Why TraceWeave?](#-why-traceweave) · [Embedded Workbench](#-embedded-local-workbench-ccc-ui) · [MCP & Agents](#-mcp--ai-coding-agents) · [Architecture](#-architecture) · [Contributing](CONTRIBUTING.md)
+
+</div>
+
+---
+
+## Why TraceWeave?
+
+AI coding agents fail on real repositories for predictable reasons: **stale `AGENTS.md`/`CLAUDE.md` rules**, **bloated or unbudgeted context**, **missed blast-radius dependencies**, and **unverified claims treated as truth**.
+
+**TraceWeave (`ccc`)** treats repository context as **versioned, content-addressed engineering evidence** with explicit freshness states, conservative dependency resolution, prompt-cache-stable compilation, and honest policy-gated verification.
+
+| Capability | Naive RAG / Grep | Static `CLAUDE.md` | **TraceWeave (`ccc`)** |
+| --- | --- | --- | --- |
+| Immutable snapshot provenance (commit + dirty tree) | No | No | **BLAKE3 content-addressed snapshots** |
+| Detects stale `AGENTS.md` / `CLAUDE.md` / `.cursor/rules` | No | Silently rots | **`ccc rules audit` + PR freshness alerts** |
+| Token-budgeted, deterministic, explainable bundles | Best-effort | Manual | **Tiered quotas + explicit omissions + `--cache-stable`** |
+| Multi-language syntax + SCIP semantic graph | Text chunks | None | **Tree-sitter (Rust, TS/JS, Python, Go) + SCIP** |
+| Persistent memory with contradiction detection | Overwrites | Manual | **Immutable history + conflict studio (never auto-resolved)** |
+| Verification & claim revalidation | None | None | **Policy-gated, OS/OCI sandboxed, fail-closed** |
+| Local-first & zero mandatory LLM calls | Usually cloud | Local | **100% local Rust binary + SQLite WAL/FTS5** |
+
+---
+
+## 30-Second Quick Start
+
+### Install from source (Rust 1.82+)
+
+```bash
+git clone https://github.com/traceweave/traceweave.git
+cd traceweave
+cargo install --path crates/ccc-cli
+```
+
+### 1. Launch the Zero-Config Local Workbench (`< 5s`)
+
+```bash
+cd /path/to/your-repo
+ccc ui
+```
+
+`ccc ui` automatically initializes `~/.ccc`, registers and indexes the current git repository, starts the live drift watcher, and opens the **8-view embedded dark-mode workbench** at `http://127.0.0.1:7713/` (no Node.js runtime required).
+
+### 2. Connect Your AI Coding Agent in One Command
+
+```bash
+# Auto-configure Claude Code, Cursor, Windsurf, Zed, Codex, or Antigravity
+ccc mcp install --client claude-code
+ccc mcp install --client cursor --transport http
+ccc hooks install --target all
+```
+
+### 3. Audit Stale `AGENTS.md` / `CLAUDE.md` Rules
+
+```bash
+ccc rules audit --base origin/main --format markdown
+```
+
+### 4. Compile a Prompt-Cache-Stable Context Bundle & Proof Card
+
+```bash
+ccc context compile \
+  --task "how does snapshot manifest hashing stay deterministic" \
+  --budget 4000 \
+  --cache-stable \
+  --format markdown
+
+# Generate a shareable dark-mode SVG Proof Card or GitHub PR Impact Card
+ccc card bundle <bundle-id> --format svg --output proof-card.svg
+ccc card pr --base origin/main --head HEAD --output pr-card.md
+```
+
+---
+
+## Key Features
+
+- **Polyglot Code Intelligence**: Tree-sitter extraction for **Rust, TypeScript, TSX, JavaScript, Python, and Go**, plus compiler-exact **SCIP semantic index ingestion** (`ccc scip import`) upgrading dependency edges to `ResolutionStatus::Resolved`.
+- **Freshness-Aware Agent Rules (`ccc rules audit`)**: Parses `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `SKILL.md`, and `.github/copilot-instructions.md`, flagging broken file paths and sections invalidated by recent commits or stale claims.
+- **Deterministic Context Compiler**:
+  - Multi-channel candidate generation (exact symbol, FTS5 lexical, bounded dependency graph, test associations, persistent engineering memory, and local zero-API-key semantic similarity).
+  - **Reserved Tier-4 Memory Quotas** (preventing memory starvation under tight budgets).
+  - **Prompt-Cache-Stable Prefix Ordering (`--cache-stable`, ADR-009)**: Deterministic two-zone layout (`stable_prefix` + `dynamic_tail`) maximizing Anthropic/OpenAI/Gemini prompt-cache hit rates.
+  - **Pluggable Tokenizers**: `approximate_chars_div4` (default), `cl100k_code_subword`, and `o200k_code_subword`.
+  - **Subagent Context Handoff Packs** (`ccc context handoff <bundle-id>`): ~250-token provenance-anchored digests for coordinator → worker subagent handoffs.
+- **Persistent Engineering Memory & Conflict Studio**: Human-authored records with immutable supersede/retract history, candidate agent-finding capture from failed authorized runs (never auto-promoted), conservative contradiction detection keeping both sides inspectable, and claim-linked freshness projection.
+- **Honest, Fail-Closed Verification**: Data-dir-only execution policies (`~/.ccc/policies/<name>.toml`; repo content can never define or override policies), exact argv-prefix allowlists, minimal scrubbed environments, process-tree timeouts, and cross-platform **OS (`bwrap` / `sandbox-exec`) & OCI (`podman` / `docker --network=none --read-only`) sandboxing** that fails closed as `unavailable` when missing.
+- **Shareable Viral Artifacts**: Dark-mode **SVG & self-contained HTML Proof Cards** (`ccc card bundle`, `GET /v1/cards/bundle/{id}`) and a drop-in **GitHub Action PR Impact & Freshness Card** ([`action/action.yml`](action/action.yml)) with Mermaid blast-radius graphs.
+
+---
+
+## Embedded Local Workbench (`ccc ui`)
+
+Served directly from the single `ccc` binary with live SSE (`/v1/events`) updates and keyboard navigation (`1`–`8` view switch, `t` graph/table toggle):
+
+| View | Route | Purpose |
+| --- | --- | --- |
+| **WB-01** | `/` | Repo launch, live `index_current` drift pill, `AGENTS.md` staleness banner, snapshots |
+| **WB-02** | `/agents` | Real-time MCP tool & resource activity stream (`POST /mcp` + `/v1/events`) |
+| **WB-03** | `/compiler` | Interactive Context Compiler, stacked Token-Budget Treemap, `--cache-stable` toggle, Proof Cards |
+| **WB-04** | `/graph` | Unified code/symbol search + interactive SVG Blast-Radius Impact Graph (with accessible table fallback) |
+| **WB-05** | `/memory` | Engineering Memory, side-by-side Conflicts Studio, and `AGENTS.md`/`CLAUDE.md` Rules Audit |
+| **WB-06** | `/verify` | Read-only `$CCC_HOME/policies` viewer & verification console |
+| **WB-07** | `/eval` | Context Bundle Diff, Snapshot Diff, and Evaluation Suite runner |
+| **WB-08** | `/integrations` | One-click MCP client configs, GitHub Action YAML, and live SVG Proof Card preview |
+
+---
+
+## MCP & AI Coding Agents
+
+TraceWeave ships **dual MCP transports**:
+- **Stdio**: `ccc mcp [--repo <id|path>]`
+- **Streamable HTTP**: `POST http://127.0.0.1:7713/mcp` (served by `ccc serve` / `ccc ui`)
+
+**8 Pinned Read-Only Tools** (annotated `readOnlyHint: true`, repo-scoped without silent cwd fallback, explicit `truncated` caps):
+`repository_status` · `search_code` · `lookup_symbol` · `trace_dependencies` · `compile_context` · `inspect_evidence` · `analyze_change_impact` · `get_verification_results`
+
+**MCP Resources** (`traceweave://repo/{repo}/...`):
+`status` · `bundle/{bundle_id}` · `handoff/{bundle_id}` · `evidence/{evidence_id}` · `conflicts` · `rules/audit`
+
+**MCP Prompts**:
+`investigate_bug` · `review_pr_impact` · `audit_stale_rules`
+
+---
+
+## GitHub Action (PR Impact & Freshness Card)
+
+Drop [`action/action.yml`](action/action.yml) into any workflow to post blast-radius Mermaid graphs and stale `AGENTS.md`/`CLAUDE.md` alerts on every PR:
+
+```yaml
+- uses: traceweave/action@v1
+  with:
+    base: origin/main
+    head: HEAD
+    output-file: traceweave-pr-card.md
+```
+
+---
+
+## Architecture
+
+Every operation lives **once** in `ccc-service` and is consumed by the CLI, REST `/v1` API, MCP server, and Embedded Workbench so evidence and freshness semantics are never duplicated.
+
+```mermaid
+flowchart TB
+    subgraph Surfaces
+        CLI["ccc CLI"]
+        REST["ccc-api (Axum /v1 + OpenAPI + SSE)"]
+        MCP["ccc-mcp (stdio + Streamable HTTP /mcp)"]
+        UI["Embedded 8-View Workbench (ccc ui)"]
+    end
+
+    SVC["ccc-service (Canonical Operation Layer + EventBus + OTel GenAI)"]
+
+    CLI --> SVC
+    REST --> SVC
+    MCP --> SVC
+    UI --> REST
+
+    subgraph Core["Modular Rust Engine (23 Crates, unsafe_code = forbid)"]
+        IDX["ccc-indexer + ccc-tree-sitter + ccc-scip"]
+        COMP["ccc-context-compiler + ccc-search"]
+        MEM["ccc-evidence + ccc-memory (rules audit & conflicts)"]
+        VER["ccc-impact + ccc-verification (OS/OCI sandbox) + ccc-evaluation"]
+        AUX["ccc-jobs + ccc-cards + ccc-watch"]
+    end
+
+    SVC --> IDX & COMP & MEM & VER & AUX
+
+    STORE["ccc-storage (SQLite WAL + FTS5 + BLAKE3 Content-Addressed Blobs)"]
+    IDX & COMP & MEM & VER & AUX --> STORE
+```
+
+### Workspace Crates (23)
 
 | Crate | Responsibility |
-|---|---|
-| `ccc-domain` | IDs, enums, error taxonomy, entity records, canonical JSON |
-| `ccc-config` | configuration precedence + `configuration_hash` |
-| `ccc-repository` | `GitProvider`/`GitCli` adapter, registration, history log |
-| `ccc-snapshot` | snapshot identity, manifest hash |
-| `ccc-storage` | store traits, SQLite adapter, artifact store |
-| `ccc-schema` | versioned serialized contracts |
-| `ccc-tree-sitter` | Rust syntax extraction |
-| `ccc-indexer` | incremental indexing pipeline, atomic publication |
-| `ccc-search` | lexical + exact symbol lookup |
-| `ccc-evidence` | evidence ledger, claim staleness seam (FR-040) |
-| `ccc-memory` | engineering memory: capture, contradiction detection, freshness projection, conflict resolution |
-| `ccc-context-compiler` | task → ranked, budgeted bundle (policy-v1) |
-| `ccc-impact` | change → impact report with conservative classification |
-| `ccc-verification` | execution policies, test selection, authorized executor, evidence revalidation |
-| `ccc-evaluation` | offline retrieval/integrity harness over hashed suites |
-| `ccc-jobs` | idempotent job records (TIS §15.1 state machine) |
-| `ccc-cards` | deterministic SVG/HTML Proof Cards & GitHub PR Impact/Freshness Cards |
-| `ccc-scip` | SCIP semantic index ingestion (`ResolutionMethod::Scip` + `Resolved` edges; `ccc scip import`) |
-| `ccc-service` | the shared operation layer + real-time `EventBus` (one home per operation; SDD §16.1) |
-| `ccc-watch` | debounced working-tree drift watcher & optional auto-reindexer (`ccc watch`) |
-| `ccc-api` | Axum REST `/v1` router + OpenAPI + SSE `/v1/events` + Streamable HTTP `/mcp` + embedded 8-view workbench UI |
-| `ccc-mcp` | rmcp stdio server, 8 read/analysis tools (FR-094, TIS §13.5) |
-| `ccc-cli` | the `ccc` user surface (thin adapter: parsing + output selection) |
+| --- | --- |
+| `ccc-domain` | Opaque UUIDv7 IDs, canonical enums, error taxonomy, entity records, canonical JSON |
+| `ccc-config` | Configuration precedence (`defaults < config.toml < env < flags`) & `configuration_hash` |
+| `ccc-repository` | `GitProvider`/`GitCli` adapter, registration, history recency, worktree detection |
+| `ccc-snapshot` | Immutable working-tree snapshot identity & deterministic BLAKE3 manifest hash |
+| `ccc-storage` | Async store traits, SQLite WAL + FTS5 adapter, atomic BLAKE3 blob store |
+| `ccc-schema` | Versioned `ccc.schema/1` envelopes, bundle DTOs, canonical hashing, Markdown rendering |
+| `ccc-tree-sitter` | Polyglot Tree-sitter extractors (Rust, TypeScript, TSX, JavaScript, Python, Go) |
+| `ccc-scip` | SCIP semantic index ingestion (`ResolutionMethod::Scip` + `Resolved` edges) |
+| `ccc-indexer` | Cache-aware bounded-concurrency incremental indexing & atomic generation publication |
+| `ccc-search` | Exact symbol + FTS5 lexical search + local zero-API-key semantic cosine retrieval |
+| `ccc-evidence` | Evidence ledger, source-fact claims, selective change-triggered invalidation |
+| `ccc-memory` | Engineering memory, contradiction detection, freshness projection, `AGENTS.md` rules audit |
+| `ccc-context-compiler` | Multi-channel retrieval, tiered quotas, `--cache-stable` prefix ordering, pluggable tokenizers |
+| `ccc-impact` | Rename-aware git diff → reverse-edge BFS blast-radius report with conservative confidence |
+| `ccc-verification` | Data-dir policies, test selection, OS/OCI sandboxed executor, scoped claim revalidation |
+| `ccc-evaluation` | Offline deterministic retrieval/integrity evaluation harness (`docs/eval-log.md`, ADR-008) |
+| `ccc-jobs` | Idempotent job ledger, state machine, payload persistence, cancellation |
+| `ccc-cards` | Pure-Rust dark-mode SVG/HTML Proof Cards & GitHub PR Impact/Freshness Cards |
+| `ccc-watch` | Debounced working-tree drift watcher & optional background auto-reindexer |
+| `ccc-service` | Single canonical operation layer, real-time `EventBus`, and `ccc.genai` telemetry |
+| `ccc-api` | Axum `/v1` REST API, `utoipa` OpenAPI, SSE `/v1/events`, `/mcp`, embedded 8-view UI |
+| `ccc-mcp` | `rmcp` stdio + Streamable HTTP MCP server (8 read-only tools, Resources, Prompts) |
+| `ccc-cli` | Thin `ccc` binary (`ui`, `serve`, `mcp`, `rules`, `card`, `scip`, `watch`, `hooks`, …) |
 
-## Quick start (smoke trail, dogfooded on this repository)
+---
 
-```console
-$ ccc init
-Initialized ccc at ~/.ccc
-Config: ~/.ccc/config.toml
+## Correctness & Security Posture
 
-$ ccc repo add C:\hackwell\traceweave
-Registered repository 01a14530-caa0-… at C:/hackwell/traceweave (job 01a14530-caa5-…)
+- **No unsafe code**: `#![forbid(unsafe_code)]` enforced across the entire workspace.
+- **Honest resolution**: Tree-sitter name-level references stay `candidate` by default; `resolved` requires exact uniqueness or SCIP semantic resolution.
+- **Untrusted repository model**: Repository content can never define, extend, or override verification policies (`~/.ccc/policies/*.toml` only).
+- **Loopback by default**: `ccc serve` / `ccc ui` bind `127.0.0.1:7713`; non-loopback binds refuse to start without `CCC_API_TOKEN` Bearer auth.
+- **Empirical discipline (ADR-008)**: Ranking or weight changes require recorded A/B runs in [`docs/eval-log.md`](docs/eval-log.md) over immutable hashed suites (`eval/suites/*.toml` + [`eval/bench_runner.py`](eval/bench_runner.py)).
 
-$ ccc index
-Snapshot 01a14530-cbe2-7214-b769-c174d5a98053
-Generation 01a14530-cbe8-746d-ae7f-07d891e05d0e published
-Parsed: 35, reused: 0, excluded: 33 (unsupported: 33), failed: 0
-
-$ ccc search "canonical_json" --limit 3
-[Exact]   symbol   "crates::ccc-domain::src::util::canonical_json" (crates/ccc-domain/src/util.rs)
-
-$ ccc context compile --task "how does the snapshot manifest hash stay deterministic" \
-      --budget 2000 --format markdown
-# Context bundle 01a14531-f45f-…
-- Snapshot: `01a14530-cbe2-…` (generation `01a14530-cbe8-…`)
-- Task (exploration): how does the snapshot manifest hash stay deterministic
-- Budget: 2000 tokens (estimated ~1978, basis: approximate_chars_div4)
-- Stopping reason: budget_exhausted
-## Selected items …
-## Dependency paths …
-```
-
-### Step 2: verify, evaluate, compare (dogfooded on this repository)
-
-```console
-$ ccc verify --base HEAD~3 --head HEAD
-{"…","mode":"analysis","statuses":{"not_run":2},"checks":[{"command":"cargo build",
- "relation":"directly","status":"not_run","note":"recommendation — not executed
- (analysis policy; suggestions are advisory)"}, …]}
-
-$ ccc policies list
-2 policies available (source: data dir; repository content can never define policies):
-analysis — execution: not allowed (analysis-only), hash: ae4b7c58104a…
-local-build — execution: allowed (allowlisted commands only), hash: aa2d6783d2d9…
-
-$ ccc verify --base HEAD~3 --head HEAD --policy local-build
-{"…","mode":"authorized","statuses":{"passed":1,"failed":1}, …}
-
-$ ccc eval run --suite dogfood
-Evaluation run 01a1498d-2a80-… — suite "dogfood" (hash bf09cb4f…)
-Policy: policy-v1 (hash 70ab49e8…), config: fca50f39…
-tuning: 4 case(s) — recall 93‰, MRR 20‰, precision@10 25‰, stale 0‰, token cost 11469
-held_out: 1 case(s) — recall 50‰, MRR 30‰, precision@10 20‰, stale 0‰, token cost 2975
-
-$ ccc eval show 01a1498d-2a80-…        # the immutable recorded run
-$ ccc snapshot diff <snap-a> <snap-b>  # added/removed/changed/renamed paths
-$ ccc context diff <bundle-a> <bundle-b>  # item-level + evidence-status flips
-```
-
-### Step 3: engineering memory (dogfooded on this repository)
-
-```console
-$ ccc memory add --title "Conflict detection scope rule: shared symbol ids only" \
-    --summary "Detection groups claims by identical resolved symbol dependencies…" \
-    --memory-type convention --scope crates/ccc-memory --created-by human:me
-Memory 01a149e1-27b8-…
-  status: candidate
-Detected 1 conflict pair(s) — inspect with `ccc conflicts`; conflicts are
-never auto-resolved.
-
-$ ccc conflicts
-memory_pair conflicted — scope: memory_scope:crates/ccc-memory (snapshots match)
-  left  01a149e1-… [Conflict detection scope rule: …]: …
-  right 01a149e2-… [Conflict detection scope rule: …]: …
-
-$ ccc memory resolve --keep 01a149e1-… --drop 01a149e2-… \
-    --rationale "the symbol-scoped rule is the implemented behavior" --actor human:me
-Resolution recorded: 01a149e2-… retracted; 01a149e1-… kept (returns to candidate).
-
-$ ccc memory search "memory transitions"     # FTS over title+summary
-$ ccc memory show 01a149e1-…                 # claim links + immutable status trail
-$ ccc memory list --status stale             # freshness projection output (FR-043)
-$ ccc evidence list --status conflicted      # the claim side of conflicts
-```
-
-Memory rules (SDD §5.11/§9.4, TIS §12): memory is **not a second source of
-truth** — it is subordinate to current source, configuration and test
-results; every transition appends an actor+reason event; retraction removes
-a record from active retrieval but preserves history; agent findings from
-failed authorized verifications are captured as `candidate` memories and are
-never auto-promoted (FR-080); conflicts always show both sides with
-provenance, and only an explicit human `resolve` retires a side.
-
-Doctor output on the reference environment (Windows):
-
-```console
-$ ccc doctor
-data_dir_writable    OK   — ~/.ccc
-git_on_path          OK   — git available
-database             OK   — opened and migrated
-tree_sitter_rust     OK   — grammar parses
-```
-
-### Step 4: integrations — serve, MCP, jobs (dogfooded on this repository)
-
-Every operation moved once into `ccc-service` (Step 4 T1); the CLI became a
-thin adapter and the golden CLI tests stayed byte-identical (JSON payloads
-are pre-serialized `RawValue`s, so typed records keep their exact field
-order).
-
-```console
-$ ccc serve                             # REST API on 127.0.0.1:7713
-```
-
-```console
-$ curl -s localhost:7713/v1/health
-{"schema_version":"ccc.schema/1","data":{"ok":true,"version":"0.1.0", …}}
-
-$ curl -s localhost:7713/v1/repositories/<id>
-{"schema_version":"ccc.schema/1","data":{…repository…},
- "meta":{"index_current":true}}
-```
-
-REST facts (TIS §13.1 table + a documented `GET /v1/search` extension):
-
-- Success bodies are the **same versioned envelopes** the CLI prints
-  (`ccc.schema/1`); errors are `ErrorEnvelope` documents with stable TIS
-  §13.2 codes mapped to HTTP statuses (`INVALID_REQUEST`→400,
-  `*_NOT_FOUND`→404, `PERMISSION_DENIED`→403, `INDEX_STALE`/`JOB_CONFLICT`
-  →409, `EXECUTION_NOT_AUTHORIZED`→403, `DEPENDENCY_UNAVAILABLE`→503, …).
-- Heavy operations (`POST /v1/repositories/{id}/index`, `/v1/verification`,
-  `/v1/evaluation/runs`) return **`202 Accepted` + `Location: /v1/jobs/{id}`**
-  and execute through a bounded runner: at most 2 heavy jobs at once,
-  per-repository serialization, and duplicate submissions of a
-  non-terminal job never double-execute. Clients poll `GET /v1/jobs/{id}`
-  (state machine TIS §15.1); job result payloads persist in the ledger.
-  There is no cancel endpoint (documented limitation).
-- `Idempotency-Key` header (TIS §13.3) replaces the derived key when
-  present — one logical job per key; repeated submits against the same tree
-  replay the same job.
-- Security (NFR-020): loopback-only by default; `Authorization: Bearer
-  <token>` when `[api] token` or `CCC_API_TOKEN` is set; a non-loopback
-  bind **without** a token is refused at startup. Config precedence:
-  defaults < `[api]` in `config.toml` < `CCC_API_BIND`/`CCC_API_TOKEN` <
-  `--bind`.
-- `GET /v1/openapi.json` serves the live schema.
-
-```console
-$ ccc mcp          # MCP stdio server (agent integration)
-```
-
-Agent configuration:
-
-```json
-{
-  "mcpServers": {
-    "ccc": {
-      "command": "ccc",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-MCP facts (TIS §13.5): exactly **8 read/analysis tools** —
-`repository_status`, `search_code`, `lookup_symbol`, `trace_dependencies`,
-`compile_context`, `inspect_evidence`, `analyze_change_impact`,
-`get_verification_results` — every one annotated `read_only` and pinned by
-test (no execution-capable or memory-mutating tool is exposed; memory
-mutation and verification execution are separately permissioned later-step
-work, SDD §16.2). Each invocation is repository-scoped (explicit `repo`
-argument or the configured default via `ccc mcp --repo <id|path>` — no cwd
-fallback); unknown repositories are tool-level errors carrying the stable
-TIS code. Responses embed the same envelope shapes as REST
-(`structuredContent`) with explicit caps: item limits (default 20, hard cap
-50), compile budget cap 16 000 tokens (over-cap is refused before
-compiling), a 1 MB serialized-result cap whose trimming sets
-`"truncated": true` — results are never silently byte-chopped. The MCP
-session smoke verified the full initialize → tools/list → tools/call
-handshake over stdio (protocol version negotiated with the rmcp SDK).
-
-Step 4 also adds the FR-010 **drift projection**: `index_current` (active
-generation's HEAD + dirty flag vs. the repository now) rides in response
-**meta only** — `ccc status` (human + JSON) and the API/compile responses —
-never inside a bundle DTO, so bundle bytes stay identical (pinned by
-tests).
-
-## Verification model (TIS §11, SDD §15, ADR-008)
-
-- **Policies live only in the data dir** (`~/.ccc/policies/<name>.toml`).
-  Repository content can never define, extend, or override a policy; an
-  unknown policy name is `INVALID_REQUEST` — no silent fallback.
-- **The built-in `analysis` policy executes nothing.** Executable
-  suggestions are recorded `not_run` (never `passed` when skipped); the
-  PATH-poisoned zero-subprocess property is pinned by test.
-- **Authorized execution** requires `allow_execution = true` plus an exact
-  argv-prefix allowlist (the disallowlist wins). Timeouts kill the process
-  tree (`timed_out`), missing binaries are `unavailable` (never `failed`),
-  output is size-capped with truncation flagged, and the executed
-  environment is minimal — the env allowlist must name everything the
-  toolchain needs (MSVC hosts: see the D-2 note in `docs/eval-log.md`).
-- **Revalidation is scoped** (SDD §15.6): a fully passing run flips only the
-  claims whose dependencies intersect the verified files/symbols to
-  `supported` (with `validated_at` + a verification-evidence link); failing
-  checks mark covered claims `conflicted`; ambiguous runs touch nothing.
-  Negative results are preserved as evidence rows and records, never
-  discarded after a later pass.
-- **Evaluation is recorded, never assumed** (`docs/eval-log.md`): every
-  ranking/weight change needs a hashed suite, recorded runs on both sides,
-  and a measured comparison before promotion. Suites are immutable
-  (content-hashed); runs with identical (suite, policy, config) inputs
-  produce byte-identical metrics JSON; held-out cases are scored separately.
-
-## Correctness posture (what the numbers mean)
-
-- Name-level references are `candidate` by default: syntax parsing is never
-  presented as semantic resolution (TIS §7.2). Uniqueness upgrades to
-  `resolved` only on exact, unique qualified-name matches.
-- Exclusions are recorded with reasons (`excluded_by_pattern`, `binary`,
-  `oversized`, `unsupported_language`) and visible in `ccc status` — nothing
-  is silently dropped.
-- Token estimates are `approximate_chars_div4` and labeled as such; they are
-  never presented as exact measurements.
-- Index publication is atomic: interrupted runs leave the previous published
-  generation active; mixed-snapshot data is rejected by referential checks.
-- Two identical compiles produce identical bundle content hashes
-  (determinism pinned by tests); each compile is a new immutable bundle.
-- Claims of changed files start `stale` after a reindex — the source changed
-  beneath them, so revalidation is owed even when the text re-describes the
-  current source (TIS §6.3; SDD §20.5 integrity scenario, covered by the
-  evaluation harness).
-- Memory freshness is a projection, never a judgment: a memory linked to a
-  claim follows that claim's status (`stale`/`conflicted` with a recorded
-  cause; recovery to `candidate` only for claim-derived staleness), while
-  memories without claim links are untouched by invalidation. Terminal
-  states (`superseded`, `retracted`) are never touched by any transition.
-- The memory channel is tier-4 (last) in bundle selection and reuses the
-  existing `w_f`/`w_r` features — measured in E-003/E-004 with no weight
-  change; bundles without memory data stay byte-identical.
+---
 
 ## Development
 
-```console
-scripts/check.ps1        # fmt + clippy -D warnings + cargo test --workspace
+```bash
+# Linux / macOS
+./scripts/check.sh
+
+# Windows (PowerShell, with MSVC Build Tools in PATH)
+.\scripts\check.ps1
 ```
 
-```console
-cargo test --workspace
-cargo clippy --workspace --all-targets
-cargo fmt --all -- --check
-```
+Both scripts enforce `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (currently **181 tests** across **23 crates**).
 
-158 tests cover the Step 4 surface — everything from Steps 1–3 (memory
-stores/transitions/detection, agent-finding capture, freshness projection
-and recovery, conflict resolution with recorded rationale, verification
-policies/executor per status, scoped revalidation, evaluation determinism
-and integrity gates, tier-ordered selection with the memory channel, the
-golden CLI integration tests in `crates/ccc-cli/tests/golden.rs`, and the
-dogfood fixture in `tests/fixtures/rust-sample/`) plus the Step 4 additions:
-service-layer extraction (byte-identical golden output via `RawValue`
-payloads), the FR-010 drift guard (clean/dirty/commit-advanced/unindexed),
-the REST `/v1` router (envelope shapes, error-status mapping, token on/off,
-loopback-bind validation, 202+Location job flow with replay and failure
-paths), the bounded job runner, and the MCP adapter (initialize handshake,
-pinned read-only tool surface, budget/trim caps, unknown-repo tool errors).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-Open limitations carried forward deliberately:
+---
 
-- No job cancellation endpoint (CLI parity; the local runner re-runs a
-  stale `running` job on resubmit).
-- The MCP surface is read-only by design; memory mutation and verification
-  execution arrive behind explicit permissioning (SDD §16.2).
-- `repo add`/`index` still read `[indexing]` config from the **default**
-  data dir (`CCC_HOME`/`~/.ccc`) rather than `--data-dir` — pre-Step-4
-  behavior preserved verbatim to keep config-hash identity stable; a
-  deliberate unification is future work.
-- D-2 (MSVC env allowlist) and D-3 (locked `ccc.exe` when dogfooding from
-  the same `target/`) still apply; integration tests exercise the router
-  in-process for exactly this reason.
+## License
+
+Dual-licensed under **MIT** or **Apache-2.0** at your option. See [LICENSE](LICENSE).

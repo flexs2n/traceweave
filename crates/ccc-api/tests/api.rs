@@ -851,4 +851,28 @@ async fn step5_rest_parity_memories_conflicts_policies_and_rules_audit() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .contains("text/event-stream"));
+
+    // Embedded 8-view local workbench (Step 6 T4, ADR-010, ui.md v2.0).
+    for (path, expected_ct, marker) in [
+        ("/", "text/html", "WB-01"),
+        ("/ui/styles.css", "text/css", "--bg: #09090b"),
+        ("/ui/app.js", "application/javascript", "EventSource"),
+    ] {
+        let resp = tower::ServiceExt::oneshot(app.clone(), request("GET", path, None, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK, "path {path}");
+        let ct = resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.contains(expected_ct), "{path} content-type: {ct}");
+        let bytes = http_body_util::BodyExt::collect(resp.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains(marker), "{path} missing marker {marker}");
+    }
 }

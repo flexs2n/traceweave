@@ -1357,9 +1357,37 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
 )]
 pub struct ApiDoc;
 
-/// The complete `/v1` router with auth middleware applied.
+const UI_INDEX_HTML: &str = include_str!("../ui/index.html");
+const UI_STYLES_CSS: &str = include_str!("../ui/styles.css");
+const UI_APP_JS: &str = include_str!("../ui/app.js");
+
+async fn ui_index() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        UI_INDEX_HTML,
+    )
+}
+
+async fn ui_styles() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        UI_STYLES_CSS,
+    )
+}
+
+async fn ui_app_js() -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        UI_APP_JS,
+    )
+}
+
+/// The complete `/v1` router with embedded workbench UI and auth middleware applied.
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let api = Router::new()
         .route("/v1/health", get(health))
         .route("/v1/openapi.json", get(openapi_json))
         .route(
@@ -1395,7 +1423,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agents/activity", get(agents_activity_get))
         .route("/mcp", post(mcp_http))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
-        .with_state(state)
+        .with_state(state);
+
+    // Embedded 8-view local workbench (ADR-010, FR-116, ui.md v2.0).
+    Router::new()
+        .route("/", get(ui_index))
+        .route("/ui/styles.css", get(ui_styles))
+        .route("/ui/app.js", get(ui_app_js))
+        .merge(api)
 }
 
 /// Initializes tracing with `RUST_LOG` (default `info`). Logs never carry
@@ -1441,6 +1476,19 @@ pub async fn serve_listener(
         mcp: Arc::new(ccc_mcp::CccMcp::from_arc(ctx, None)),
         events: ccc_service::EventBus::default(),
     });
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| CccError::internal_error(format!("server error: {e}")))?;
+    Ok(())
+}
+
+/// Serves an already-constructed `AppState` on an already-bound listener (used by `ccc ui`).
+pub async fn serve_state(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+) -> Result<(), CccError> {
+    init_tracing();
+    let app = router(state);
     axum::serve(listener, app)
         .await
         .map_err(|e| CccError::internal_error(format!("server error: {e}")))?;

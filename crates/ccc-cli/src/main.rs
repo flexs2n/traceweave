@@ -178,6 +178,22 @@ enum Command {
         #[arg(long, default_value_t = false)]
         auto_reindex: bool,
     },
+    /// Launch the zero-config embedded 8-view local developer workbench
+    /// (Step 6 T4, ADR-010, FR-116, ui.md v2.0).
+    Ui {
+        /// Bind address override (default 127.0.0.1:7713).
+        #[arg(long)]
+        bind: Option<String>,
+        /// Optional repository path to auto-register and index (defaults to cwd if a git repo).
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Do not auto-open the system browser.
+        #[arg(long, default_value_t = false)]
+        no_open: bool,
+        /// Also run the background drift watcher while serving the workbench.
+        #[arg(long, default_value_t = true)]
+        watch: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -637,6 +653,21 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
             }
             Ok(())
         }
+        Command::Ui {
+            bind,
+            repo,
+            no_open,
+            watch,
+        } => {
+            cmd_ui(
+                &data_dir,
+                bind.as_deref(),
+                repo.as_deref(),
+                *no_open,
+                *watch,
+            )
+            .await
+        }
         Command::Policies { command } => match command {
             PoliciesCommand::List => emit(ccc_service::policies_list(&data_dir).await?, cli.json),
             PoliciesCommand::Show { name } => {
@@ -999,7 +1030,8 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                 | Command::Serve { .. }
                 | Command::Mcp { .. }
                 | Command::Hooks { .. }
-                | Command::Watch { .. } => {
+                | Command::Watch { .. }
+                | Command::Ui { .. } => {
                     unreachable!("handled above")
                 }
             }
@@ -1044,6 +1076,91 @@ async fn cmd_serve(
         .parse()
         .map_err(|_| CccError::invalid_request(format!("invalid bind address {bind:?}")))?;
     ccc_api::serve(ctx, ccc_api::ServeConfig { bind: addr, token }).await
+}
+
+/// `ccc ui` (Step 6 T4, FR-116, ADR-010): zero-config single-binary embedded
+/// developer workbench. Auto-initializes `~/.ccc`, auto-registers & indexes the
+/// current git repo if needed, optionally spawns the drift watcher, and opens
+/// the browser.
+async fn cmd_ui(
+    data_dir: &std::path::Path,
+    bind_override: Option<&str>,
+    repo_override: Option<&std::path::Path>,
+    no_open: bool,
+    watch: bool,
+) -> Result<(), CccError> {
+    if !data_dir.exists() {
+        std::fs::create_dir_all(data_dir)
+            .map_err(|e| CccError::internal_error(format!("cannot create data dir: {e}")))?;
+        let _ = ccc_config::write_default_config(data_dir)?;
+    }
+    let ctx = ccc_service::AppContext::open(data_dir).await?;
+
+    // Best-effort auto-register + auto-index of target repo (or cwd) so first launch is <5s.
+    let candidate = repo_override
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    if let Some(dir) = candidate {
+        if dir.join(".git").exists() {
+            if ccc_service::repo_add(&ctx, &dir, None).await.is_ok() {
+                if let Ok(repo) = ccc_service::resolve_repo(&ctx.store, Some(&dir)).await {
+                    if !ccc_service::index_current(&ctx.store, &repo)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        let _ =
+                            ccc_service::index_repo_record(&ctx, &repo, false, None, None).await;
+                    }
+                }
+            }
+        }
+    }
+
+    let cfg = ccc_config::load_config(data_dir)?;
+    let bind = bind_override
+        .map(str::to_string)
+        .unwrap_or_else(|| cfg.api().bind.clone());
+    let addr: std::net::SocketAddr = bind
+        .parse()
+        .map_err(|_| CccError::invalid_request(format!("invalid bind address {bind:?}")))?;
+    let listener = ccc_api::bind_listener(&ccc_api::ServeConfig {
+        bind: addr,
+        token: None,
+    })
+    .await?;
+    let actual = listener
+        .local_addr()
+        .map_err(|e| CccError::internal_error(format!("local_addr: {e}")))?;
+    let url = format!("http://{actual}/");
+    eprintln!("TraceWeave (ccc) Workbench running at {url} — Ctrl+C to stop");
+
+    if !no_open {
+        open_browser(&url);
+    }
+
+    let state = ccc_api::AppState::new(ctx, None);
+    let _watch_handle = if watch {
+        Some(ccc_watch::spawn_watcher(
+            state.ctx.clone(),
+            state.events.clone(),
+            ccc_watch::WatchConfig::default(),
+        ))
+    } else {
+        None
+    };
+
+    ccc_api::serve_state(listener, state).await
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
 async fn cmd_init(data_dir: &std::path::Path, json: bool) -> Result<(), CccError> {

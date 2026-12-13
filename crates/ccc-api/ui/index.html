@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TraceWeave (ccc) — Developer Workbench</title>
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <div class="brand-name">TraceWeave</div>
+          <div class="brand-sub">ccc local workbench</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <button data-view="overview" class="nav-item active"><span>1</span> Overview</button>
+        <button data-view="agents" class="nav-item"><span>2</span> Live Agents / MCP</button>
+        <button data-view="compiler" class="nav-item"><span>3</span> Context Compiler</button>
+        <button data-view="graph" class="nav-item"><span>4</span> Search &amp; Impact Graph</button>
+        <button data-view="memory" class="nav-item"><span>5</span> Memory &amp; Rules Audit</button>
+        <button data-view="verify" class="nav-item"><span>6</span> Verify &amp; Policies</button>
+        <button data-view="eval" class="nav-item"><span>7</span> Diff &amp; Eval Lab</button>
+        <button data-view="integrations" class="nav-item"><span>8</span> Integrations &amp; Cards</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="sse-pill" class="pill pill-muted">SSE: connecting…</div>
+        <div class="hint">Keys: 1-8 switch · t table</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <label class="sr-only" for="repo-select">Repository</label>
+          <select id="repo-select" class="select"></select>
+          <span id="drift-pill" class="pill pill-muted">index: unknown</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-reindex" class="btn btn-primary">Reindex</button>
+          <button id="btn-refresh" class="btn">Refresh</button>
+        </div>
+      </header>
+
+      <section id="view-overview" class="view active">
+        <h1>WB-01 · Repository Launch &amp; Health Overview</h1>
+        <div id="rules-banner" class="banner hidden"></div>
+        <div class="grid-3" id="overview-cards"></div>
+        <div class="panel">
+          <h2>Snapshots</h2>
+          <div id="snapshots-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="view-agents" class="view">
+        <h1>WB-02 · Live Agent &amp; MCP Activity Stream</h1>
+        <div class="panel">
+          <div class="row-between">
+            <span class="muted">Real-time feed from <code>POST /mcp</code> and <code>GET /v1/events</code></span>
+            <button id="btn-reload-agents" class="btn">Reload Activity</button>
+          </div>
+          <div id="agents-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="view-compiler" class="view">
+        <h1>WB-03 · Interactive Context Compiler &amp; Token-Budget Treemap</h1>
+        <div class="panel form-grid">
+          <input id="compile-task" class="input" placeholder="Describe engineering task (e.g. how does snapshot hashing stay deterministic?)" />
+          <div class="row-gap">
+            <label>Budget: <strong id="budget-label">4000</strong> tokens
+              <input id="compile-budget" type="range" min="400" max="16000" step="200" value="4000" />
+            </label>
+            <label><input id="compile-cache-stable" type="checkbox" checked /> Prompt-cache stable (ADR-009)</label>
+            <label>Memory quota %: <input id="compile-mem-quota" type="number" min="0" max="50" value="10" class="input-sm" /></label>
+            <button id="btn-compile" class="btn btn-primary">Compile Bundle</button>
+          </div>
+        </div>
+        <div id="compile-result" class="panel hidden"></div>
+      </section>
+
+      <section id="view-graph" class="view">
+        <h1>WB-04 · Code Search &amp; Blast-Radius Impact Graph</h1>
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Search Code &amp; Symbols</h2>
+            <div class="row-gap">
+              <input id="search-q" class="input" placeholder="Symbol or lexical query…" />
+              <button id="btn-search" class="btn btn-primary">Search</button>
+            </div>
+            <div id="search-results" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <div class="row-between">
+              <h2>Change Impact Blast Radius</h2>
+              <button id="btn-toggle-graph" class="btn">Toggle Table (t)</button>
+            </div>
+            <div class="row-gap">
+              <input id="impact-base" class="input" value="HEAD~1" placeholder="Base rev (e.g. HEAD~1)" />
+              <input id="impact-head" class="input" value="HEAD" placeholder="Head rev (optional)" />
+              <button id="btn-impact" class="btn btn-primary">Analyze</button>
+            </div>
+            <div id="impact-viz" class="viz-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-memory" class="view">
+        <h1>WB-05 · Evidence, Memory &amp; AGENTS.md Freshness Center</h1>
+        <div class="tabs">
+          <button class="tab active" data-tab="memories">Engineering Memory</button>
+          <button class="tab" data-tab="conflicts">Conflicts Studio</button>
+          <button class="tab" data-tab="rules">AGENTS.md / CLAUDE.md Audit</button>
+        </div>
+        <div id="memory-tab-body" class="panel"></div>
+      </section>
+
+      <section id="view-verify" class="view">
+        <h1>WB-06 · Verification &amp; Policy Console</h1>
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Execution Policies (<code>$CCC_HOME/policies</code>)</h2>
+            <div id="policies-list" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <h2>Run Verification</h2>
+            <div class="row-gap">
+              <input id="verify-base" class="input" value="HEAD~1" />
+              <input id="verify-policy" class="input" value="analysis" />
+              <button id="btn-verify" class="btn btn-primary">Run</button>
+            </div>
+            <pre id="verify-out" class="code-box">No verification run yet.</pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-eval" class="view">
+        <h1>WB-07 · Evaluation &amp; Diff Lab</h1>
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Context Bundle Diff</h2>
+            <div class="row-gap">
+              <input id="diff-a" class="input" placeholder="Bundle A id" />
+              <input id="diff-b" class="input" placeholder="Bundle B id" />
+              <button id="btn-bundle-diff" class="btn btn-primary">Diff</button>
+            </div>
+            <pre id="diff-out" class="code-box">Enter two bundle IDs to compare.</pre>
+          </div>
+          <div class="panel">
+            <h2>Run Evaluation Suite</h2>
+            <div class="row-gap">
+              <input id="eval-suite" class="input" value="fixture" placeholder="Suite name or path" />
+              <button id="btn-eval" class="btn btn-primary">Run Suite</button>
+            </div>
+            <pre id="eval-out" class="code-box">No eval run yet.</pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-integrations" class="view">
+        <h1>WB-08 · Integrations, Hooks &amp; Proof Card Studio</h1>
+        <div class="grid-2">
+          <div class="panel">
+            <h2>One-Command Agent Setup</h2>
+            <pre class="code-box">ccc mcp install --client claude-code
+ccc mcp install --client cursor --transport http
+ccc hooks install --target all</pre>
+            <h2>Streamable HTTP MCP Endpoint</h2>
+            <pre class="code-box">{
+  "mcpServers": {
+    "traceweave": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:7713/mcp"
+    }
+  }
+}</pre>
+          </div>
+          <div class="panel">
+            <h2>GitHub Action PR Impact &amp; Freshness Card</h2>
+            <pre class="code-box">- uses: traceweave/action@v1
+  with:
+    base: origin/main
+    head: HEAD</pre>
+            <h2>Proof Card Preview</h2>
+            <div id="card-preview" class="muted">Compile a bundle in WB-03 to preview its SVG Proof Card here.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

@@ -43,6 +43,13 @@ pub struct VerificationPolicy {
     /// Whether passing checks may revalidate claims whose dependencies they
     /// cover (SDD §15.6). Disable to keep verification purely observational.
     pub revalidate_claims: bool,
+    /// Optional OS or OCI isolation mode (Step 6 T3, SDD §21.6).
+    /// Omitted from canonical serialization when `None` to preserve existing policy hashes.
+    #[serde(default, skip_serializing_if = "crate::sandbox::SandboxMode::is_none")]
+    pub sandbox: crate::sandbox::SandboxMode,
+    /// Optional OCI container image when `sandbox = "oci"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oci_image: Option<String>,
 }
 
 impl Default for VerificationPolicy {
@@ -63,6 +70,8 @@ impl VerificationPolicy {
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             env_allowlist: vec!["PATH".into(), "CARGO_HOME".into(), "RUSTUP_HOME".into()],
             revalidate_claims: true,
+            sandbox: crate::sandbox::SandboxMode::None,
+            oci_image: None,
         }
     }
 

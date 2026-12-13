@@ -99,9 +99,25 @@ pub(super) async fn execute_check(
         return Ok((dto, record));
     }
 
-    let mut command = Command::new(&program);
+    let (exec_program, exec_args, _sandbox_label) = match crate::sandbox::wrap_command(
+        policy.sandbox,
+        policy.oci_image.as_deref(),
+        repo_root,
+        &program,
+        &args,
+    ) {
+        Ok(wrapped) => wrapped,
+        Err(reason) => {
+            record.status = VerificationStatus::Unavailable;
+            dto.status = VerificationStatus::Unavailable.as_str().into();
+            dto.note = reason;
+            return Ok((dto, record));
+        }
+    };
+
+    let mut command = Command::new(&exec_program);
     command
-        .args(&args)
+        .args(&exec_args)
         .current_dir(repo_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -353,6 +369,7 @@ mod tests {
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             env_allowlist: vec!["PATH".into(), "CARGO_HOME".into(), "RUSTUP_HOME".into()],
             revalidate_claims: true,
+            ..VerificationPolicy::default()
         }
     }
 
@@ -516,6 +533,31 @@ mod tests {
             dto.exit_code.is_none(),
             "infra failure is not a test failure"
         );
+    }
+
+    #[tokio::test]
+    async fn unavailable_sandbox_fails_closed_without_spawning() {
+        let mut policy = exec_policy(&[OK_PREFIX]);
+        policy.sandbox = crate::sandbox::SandboxMode::Os;
+        // On Windows (and Linux hosts without bwrap), OS sandbox must fail closed
+        // as `unavailable` rather than silently executing unsandboxed.
+        #[cfg(target_os = "windows")]
+        {
+            let (dto, record) = execute_check(
+                &repo_root(),
+                &policy,
+                &artifacts(),
+                &candidate(OK_CMD),
+                &VerificationId::generate(),
+                0,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(record.status, VerificationStatus::Unavailable);
+            assert_eq!(dto.status, "unavailable");
+            assert!(dto.note.contains("failing closed"));
+        }
     }
 
     #[tokio::test]

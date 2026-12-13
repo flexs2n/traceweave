@@ -15,6 +15,7 @@
 pub mod executor;
 pub mod policy;
 pub mod revalidate;
+pub mod sandbox;
 pub mod select;
 
 use ccc_domain::*;
@@ -1171,6 +1172,7 @@ mod tests {
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             env_allowlist: vec!["PATH".into(), "CARGO_HOME".into(), "RUSTUP_HOME".into()],
             revalidate_claims: true,
+            ..VerificationPolicy::default()
         }
     }
 

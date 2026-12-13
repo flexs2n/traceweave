@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest a new capability, language grammar, or agent integration
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: CLI flag, REST/MCP contract, or workbench view you envision.
+    validations:
+      required: true

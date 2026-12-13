@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a bug or unexpected behavior in TraceWeave (ccc)
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `ccc index`
+        2. Run `ccc context compile --task "..." --budget 4000`
+        3. Observe error...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Rust version, `ccc --version`, and MCP client (if applicable)
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04 · ccc 0.1.0 · Claude Code"
+    validations:
+      required: true

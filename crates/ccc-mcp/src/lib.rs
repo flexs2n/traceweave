@@ -70,11 +70,22 @@ pub const TOOL_NAMES: [&str; 8] = [
     "get_verification_results",
 ];
 
+/// Opt-in permissions for mutating or execution-capable MCP tools (Step 8 T4).
+/// Both default to `false` so `CccMcp::new` stays strictly read-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct McpPermissions {
+    /// Expose `capture_memory` (creates candidate memory + writes audit event).
+    pub allow_memory_write: bool,
+    /// Expose `run_verification` (runs policy-governed verification + writes audit event).
+    pub allow_verify: bool,
+}
+
 /// The MCP server over one `ccc-service` context (stdio + Streamable HTTP `/mcp`).
 pub struct CccMcp {
     ctx: Arc<ccc_service::AppContext>,
     default_repo: Option<String>,
     output_cap: usize,
+    permissions: McpPermissions,
     activity: Arc<Mutex<VecDeque<McpActivityEntry>>>,
 }
 
@@ -84,6 +95,7 @@ impl CccMcp {
             ctx: Arc::new(ctx),
             default_repo,
             output_cap: MAX_OUTPUT_BYTES,
+            permissions: McpPermissions::default(),
             activity: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES))),
         }
     }
@@ -93,8 +105,15 @@ impl CccMcp {
             ctx,
             default_repo,
             output_cap: MAX_OUTPUT_BYTES,
+            permissions: McpPermissions::default(),
             activity: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES))),
         }
+    }
+
+    /// Enables opt-in permissioned MCP tools (`capture_memory` and/or `run_verification`).
+    pub fn with_permissions(mut self, permissions: McpPermissions) -> Self {
+        self.permissions = permissions;
+        self
     }
 
     pub fn recent_activity(&self) -> Vec<McpActivityEntry> {
@@ -311,6 +330,10 @@ fn read_only_tool(name: &'static str, description: &'static str, schema: Arc<Jso
     Tool::new(name, description, schema).annotate(ToolAnnotations::new().read_only(true))
 }
 
+fn mutating_tool(name: &'static str, description: &'static str, schema: Arc<JsonObject>) -> Tool {
+    Tool::new(name, description, schema).annotate(ToolAnnotations::new().read_only(false))
+}
+
 #[derive(Debug, Deserialize)]
 struct RepoArgs {
     repo: Option<String>,
@@ -362,6 +385,24 @@ struct ImpactArgs {
 struct VerificationArgs {
     repo: Option<String>,
     verification_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CaptureMemoryArgs {
+    repo: String,
+    title: String,
+    summary: String,
+    memory_type: Option<String>,
+    scope: Option<String>,
+    created_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RunVerificationArgs {
+    repo: String,
+    base: String,
+    head: Option<String>,
+    policy: Option<String>,
 }
 
 impl ServerHandler for CccMcp {
@@ -522,6 +563,38 @@ impl ServerHandler for CccMcp {
                 &[],
             ),
         ));
+        if self.permissions.allow_memory_write {
+            tools.push(mutating_tool(
+                "capture_memory",
+                "Capture an engineering memory finding as a candidate record (requires --allow-memory-write; audited).",
+                schema_object(
+                    serde_json::json!({
+                        "repo": { "type": "string" },
+                        "title": { "type": "string" },
+                        "summary": { "type": "string" },
+                        "memory_type": { "type": "string" },
+                        "scope": { "type": "string" },
+                        "created_by": { "type": "string" }
+                    }),
+                    &["repo", "title", "summary"],
+                ),
+            ));
+        }
+        if self.permissions.allow_verify {
+            tools.push(mutating_tool(
+                "run_verification",
+                "Execute policy-governed verification for base -> head (requires --allow-verify; audited).",
+                schema_object(
+                    serde_json::json!({
+                        "repo": { "type": "string" },
+                        "base": { "type": "string" },
+                        "head": { "type": "string" },
+                        "policy": { "type": "string" }
+                    }),
+                    &["repo", "base"],
+                ),
+            ));
+        }
         Ok(ListToolsResult {
             next_cursor: None,
             tools,
@@ -551,6 +624,8 @@ impl ServerHandler for CccMcp {
             "inspect_evidence" => self.tool_inspect_evidence(&params).await,
             "analyze_change_impact" => self.tool_analyze_change_impact(&params).await,
             "get_verification_results" => self.tool_verification_results(&params).await,
+            "capture_memory" => self.tool_capture_memory(&params).await,
+            "run_verification" => self.tool_run_verification(&params).await,
             other => return Err(method_not_found(other)),
         };
         let latency_ms = started.elapsed().as_millis() as u64;
@@ -727,6 +802,83 @@ impl CccMcp {
         .await
         .map_err(|e| tool_error(&e))?;
         envelope_value(&results)
+    }
+
+    async fn tool_capture_memory(
+        &self,
+        params: &CallToolRequestParams,
+    ) -> Result<Value, CallToolResult> {
+        if !self.permissions.allow_memory_write {
+            return Err(tool_error(&CccError::permission_denied(
+                "capture_memory is disabled; restart MCP server with --allow-memory-write",
+            )));
+        }
+        let args: CaptureMemoryArgs = parse_args(params)?;
+        let repo = self.resolve_repo(Some(&args.repo)).await?;
+        let actor = args.created_by.as_deref().unwrap_or("mcp-agent");
+        ccc_service::check_rbac_and_audit(
+            self.app(),
+            None,
+            actor,
+            ccc_domain::Role::Contributor,
+            ccc_domain::Role::Contributor,
+            "mcp.capture_memory",
+            &repo.repository_id.to_string(),
+        )
+        .await
+        .map_err(|e| tool_error(&e))?;
+        let out = ccc_service::memory_add(
+            self.app(),
+            Some(std::path::Path::new(&repo.root_path)),
+            &args.title,
+            &args.summary,
+            args.memory_type.as_deref().unwrap_or("debugging_finding"),
+            args.scope.as_deref().unwrap_or(""),
+            actor,
+            "private",
+            "none",
+            &[],
+            None,
+        )
+        .await
+        .map_err(|e| tool_error(&e))?;
+        envelope_value(&out)
+    }
+
+    async fn tool_run_verification(
+        &self,
+        params: &CallToolRequestParams,
+    ) -> Result<Value, CallToolResult> {
+        if !self.permissions.allow_verify {
+            return Err(tool_error(&CccError::permission_denied(
+                "run_verification is disabled; restart MCP server with --allow-verify",
+            )));
+        }
+        let args: RunVerificationArgs = parse_args(params)?;
+        let repo = self.resolve_repo(Some(&args.repo)).await?;
+        ccc_service::check_rbac_and_audit(
+            self.app(),
+            None,
+            "mcp-agent",
+            ccc_domain::Role::Verifier,
+            ccc_domain::Role::Verifier,
+            "mcp.run_verification",
+            &repo.repository_id.to_string(),
+        )
+        .await
+        .map_err(|e| tool_error(&e))?;
+        let out = ccc_service::verify_record(
+            self.app(),
+            &repo,
+            &args.base,
+            args.head.as_deref(),
+            args.policy.as_deref().unwrap_or("analysis"),
+            "json",
+            None,
+        )
+        .await
+        .map_err(|e| tool_error(&e))?;
+        envelope_value(&out)
     }
 
     pub fn resource_templates() -> Vec<ResourceTemplate> {
@@ -957,10 +1109,22 @@ impl CccMcp {
             })),
             "notifications/initialized" | "ping" => Ok(serde_json::json!({})),
             "tools/list" => {
-                let tools: Vec<Value> = TOOL_NAMES
+                let mut tools: Vec<Value> = TOOL_NAMES
                     .iter()
                     .map(|n| serde_json::json!({ "name": n, "annotations": { "readOnlyHint": true } }))
                     .collect();
+                if self.permissions.allow_memory_write {
+                    tools.push(serde_json::json!({
+                        "name": "capture_memory",
+                        "annotations": { "readOnlyHint": false }
+                    }));
+                }
+                if self.permissions.allow_verify {
+                    tools.push(serde_json::json!({
+                        "name": "run_verification",
+                        "annotations": { "readOnlyHint": false }
+                    }));
+                }
                 Ok(serde_json::json!({ "tools": tools }))
             }
             "tools/call" => {
@@ -988,6 +1152,8 @@ impl CccMcp {
                     "inspect_evidence" => self.tool_inspect_evidence(&call).await,
                     "analyze_change_impact" => self.tool_analyze_change_impact(&call).await,
                     "get_verification_results" => self.tool_verification_results(&call).await,
+                    "capture_memory" => self.tool_capture_memory(&call).await,
+                    "run_verification" => self.tool_run_verification(&call).await,
                     other => return Err(method_not_found(other)),
                 };
                 let latency_ms = started.elapsed().as_millis() as u64;
@@ -1058,9 +1224,21 @@ pub async fn run_stdio(
     ctx: ccc_service::AppContext,
     default_repo: Option<String>,
 ) -> Result<(), CccError> {
-    let server = rmcp::serve_server(CccMcp::new(ctx, default_repo), rmcp::transport::stdio())
-        .await
-        .map_err(|e| map_service_error(e, "mcp server startup"))?;
+    run_stdio_with_permissions(ctx, default_repo, McpPermissions::default()).await
+}
+
+/// Runs the stdio MCP server with explicit opt-in permissions (Step 8 T4).
+pub async fn run_stdio_with_permissions(
+    ctx: ccc_service::AppContext,
+    default_repo: Option<String>,
+    permissions: McpPermissions,
+) -> Result<(), CccError> {
+    let server = rmcp::serve_server(
+        CccMcp::new(ctx, default_repo).with_permissions(permissions),
+        rmcp::transport::stdio(),
+    )
+    .await
+    .map_err(|e| map_service_error(e, "mcp server startup"))?;
     server
         .waiting()
         .await

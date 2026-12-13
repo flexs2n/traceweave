@@ -407,3 +407,79 @@ async fn default_repo_configuration_scopes_every_call() {
     let value = structured(&result);
     assert_eq!(value["data"]["repository_id"], repo_id.as_str());
 }
+
+#[tokio::test]
+async fn opt_in_permissions_unlock_capture_memory_and_run_verification() {
+    let temp = tempfile::tempdir().unwrap();
+    let (ctx, _repo, repo_id) = setup_ctx(temp.path()).await;
+
+    // Default server denies capture_memory even if invoked directly.
+    let (ro_client, _ro_server) = connect(CccMcp::new(ctx.clone(), None)).await;
+    let denied = call(
+        &ro_client,
+        "capture_memory",
+        json!({
+            "repo": repo_id,
+            "title": "Blocked finding",
+            "summary": "Should not be stored"
+        }),
+    )
+    .await;
+    assert_eq!(denied.is_error, Some(true));
+    assert_eq!(
+        structured(&denied)["error"]["code"],
+        "PERMISSION_DENIED",
+        "default read-only MCP must refuse capture_memory"
+    );
+
+    // Opt-in server exposes both mutating tools with readOnlyHint=false and records audit events.
+    let perms = ccc_mcp::McpPermissions {
+        allow_memory_write: true,
+        allow_verify: true,
+    };
+    let (rw_client, _rw_server) =
+        connect(CccMcp::new(ctx.clone(), None).with_permissions(perms)).await;
+    let tools = rw_client
+        .peer()
+        .list_tools(Default::default())
+        .await
+        .unwrap()
+        .tools;
+    assert_eq!(tools.len(), TOOL_NAMES.len() + 2);
+    let capture = tools
+        .iter()
+        .find(|t| t.name == "capture_memory")
+        .expect("capture_memory listed");
+    assert_eq!(
+        capture.annotations.as_ref().and_then(|a| a.read_only_hint),
+        Some(false)
+    );
+
+    let created = call(
+        &rw_client,
+        "capture_memory",
+        json!({
+            "repo": repo_id,
+            "title": "Cache invariant",
+            "summary": "Prefix ordering keeps prompt cache warm",
+            "memory_type": "invariant"
+        }),
+    )
+    .await;
+    assert_ne!(
+        created.is_error,
+        Some(true),
+        "capture_memory failed: {created:?}"
+    );
+
+    let audit = ccc_service::audit_list(&ctx, None, 10).await.unwrap();
+    let audit_val: Value = serde_json::to_value(audit.envelope()).unwrap();
+    assert!(
+        audit_val["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "mcp.capture_memory" && e["outcome"] == "allowed"),
+        "audit log must record mcp.capture_memory"
+    );
+}

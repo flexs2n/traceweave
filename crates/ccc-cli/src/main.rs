@@ -144,6 +144,12 @@ enum Command {
         /// Default repository (id or path) for tool calls without `repo`.
         #[arg(long)]
         repo: Option<String>,
+        /// Opt-in: expose `capture_memory` MCP tool (creates candidate memory + audit log).
+        #[arg(long, default_value_t = false)]
+        allow_memory_write: bool,
+        /// Opt-in: expose `run_verification` MCP tool (policy-governed + audit log).
+        #[arg(long, default_value_t = false)]
+        allow_verify: bool,
         #[command(subcommand)]
         action: Option<McpAction>,
     },
@@ -621,7 +627,12 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
         Command::Init => cmd_init(&data_dir, cli.json).await,
         Command::Doctor => cmd_doctor(&data_dir, cli.json).await,
         Command::Serve { bind } => cmd_serve(&data_dir, bind.as_deref()).await,
-        Command::Mcp { repo, action } => match action {
+        Command::Mcp {
+            repo,
+            allow_memory_write,
+            allow_verify,
+            action,
+        } => match action {
             Some(McpAction::Install {
                 client,
                 transport,
@@ -653,7 +664,15 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
             }
             None => {
                 let ctx = ccc_service::AppContext::open(&data_dir).await?;
-                ccc_mcp::run_stdio(ctx, repo.clone()).await
+                ccc_mcp::run_stdio_with_permissions(
+                    ctx,
+                    repo.clone(),
+                    ccc_mcp::McpPermissions {
+                        allow_memory_write: *allow_memory_write,
+                        allow_verify: *allow_verify,
+                    },
+                )
+                .await
             }
         },
         Command::Hooks { command } => match command {

@@ -441,6 +441,12 @@ pub struct JobCancelRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct ScipImportRequest {
+    pub repo: Option<String>,
+    pub index_path: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct ImpactAnalyzeRequest {
     pub repo: Option<String>,
     pub base: String,
@@ -1276,6 +1282,26 @@ async fn card_bundle_get(
 }
 
 #[utoipa::path(
+    post,
+    path = "/v1/scip/import",
+    request_body = ScipImportRequest,
+    responses((status = 200, body = EnvelopeDoc), (status = 400, body = EnvelopeDoc))
+)]
+async fn scip_import_post(
+    State(state): State<AppState>,
+    Json(req): Json<ScipImportRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo = match &req.repo {
+        Some(r) => ccc_service::resolve_repo_ref(&state.ctx.store, r).await?,
+        None => ccc_service::resolve_repo(&state.ctx.store, None).await?,
+    };
+    let out =
+        ccc_service::scip_import_record(&state.ctx, &repo, std::path::Path::new(&req.index_path))
+            .await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
     get,
     path = "/v1/agents/activity",
     responses((status = 200, body = EnvelopeDoc))
@@ -1330,6 +1356,7 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         policy_get,
         rules_audit_get,
         card_bundle_get,
+        scip_import_post,
         agents_activity_get
     ),
     components(schemas(
@@ -1351,6 +1378,7 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         RulesAuditQuery,
         CardQuery,
         JobCancelRequest,
+        ScipImportRequest,
         EnvelopeDoc,
         EnvelopeMetaDoc
     ))
@@ -1420,6 +1448,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/policies/{name}", get(policy_get))
         .route("/v1/rules/audit", get(rules_audit_get))
         .route("/v1/cards/bundle/{id}", get(card_bundle_get))
+        .route("/v1/scip/import", post(scip_import_post))
         .route("/v1/agents/activity", get(agents_activity_get))
         .route("/mcp", post(mcp_http))
         .layer(middleware::from_fn_with_state(state.clone(), auth))

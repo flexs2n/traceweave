@@ -194,6 +194,23 @@ enum Command {
         #[arg(long, default_value_t = true)]
         watch: bool,
     },
+    /// Import SCIP semantic indexes to upgrade dependency edges to
+    /// compiler-exact `resolved` status (Step 7 T1, TIS §7.3).
+    Scip {
+        #[command(subcommand)]
+        command: ScipCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ScipCommand {
+    /// Import a SCIP JSON index file into the active snapshot.
+    Import {
+        #[arg(long)]
+        index: PathBuf,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1015,6 +1032,12 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                     .await?,
                     cli.json,
                 ),
+                Command::Scip { command } => match command {
+                    ScipCommand::Import { index, repo } => emit(
+                        ccc_service::scip_import(&ctx, repo.as_deref(), index).await?,
+                        cli.json,
+                    ),
+                },
                 Command::Jobs { command } => match command {
                     JobsCommand::Show { job_id } => {
                         emit(ccc_service::job_get(&ctx, job_id).await?, cli.json)

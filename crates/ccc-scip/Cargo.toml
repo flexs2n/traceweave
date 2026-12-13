@@ -1,0 +1,18 @@
+[package]
+name = "ccc-scip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ccc-domain = { workspace = true }
+ccc-storage = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+ccc-storage = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

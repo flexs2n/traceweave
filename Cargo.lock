@@ -470,6 +470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccc-scip"
+version = "0.1.0"
+dependencies = [
+ "ccc-domain",
+ "ccc-storage",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ccc-search"
 version = "0.1.0"
 dependencies = [
@@ -496,6 +507,7 @@ dependencies = [
  "ccc-memory",
  "ccc-repository",
  "ccc-schema",
+ "ccc-scip",
  "ccc-search",
  "ccc-snapshot",
  "ccc-storage",

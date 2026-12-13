@@ -19,6 +19,7 @@ ccc-verification = { workspace = true }
 ccc-evaluation = { workspace = true }
 ccc-jobs = { workspace = true }
 ccc-cards = { workspace = true }
+ccc-scip = { workspace = true }
 ccc-schema = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

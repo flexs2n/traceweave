@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="320" viewBox="0 0 800 320" role="img" aria-label="TraceWeave Context Proof Card">
+  <rect width="800" height="320" rx="16" fill="#09090B" stroke="#27272A" stroke-width="1.5"/>
+  <text x="40" y="44" fill="#A1A1AA" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">TRACEWEAVE (ccc) · CONTEXT PROOF CARD · 01a26f49-0ca… · cache-stable</text>
+  <text x="40" y="78" fill="#FAFAFA" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">how does snapshot manifest hashing stay deterministic</text>
+  <text x="40" y="104" fill="#A1A1AA" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">task: exploration · snapshot: 01a26f48-f7b… · items: 22 · omissions: 524 · conflicts: 0</text>
+
+  <text x="40" y="142" fill="#E4E4E7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">Token Budget: 2000 / 2000 (approximate_chars_div4)</text>
+  <rect x="40" y="156" width="720" height="24" rx="6" fill="#18181B" stroke="#27272A"/>
+  <rect x="40" y="156" width="685.8" height="24" rx="4" fill="#3B82F6"/>
+  <rect x="725.8" y="156" width="34.2" height="24" fill="#8B5CF6"/>
+  <rect x="760.0" y="156" width="0.0" height="24" fill="#10B981"/>
+  <rect x="760.0" y="156" width="0.0" height="24" fill="#F59E0B"/>
+
+  <text x="40" y="206" fill="#93C5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">■ Symbol/Lexical: 1905</text>
+  <text x="230" y="206" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">■ Deps: 95</text>
+  <text x="380" y="206" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">■ Tests: 0</text>
+  <text x="530" y="206" fill="#FCD34D" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">■ Memory: 0</text>
+
+  <rect x="40" y="232" width="720" height="52" rx="8" fill="#111114" stroke="#27272A"/>
+  <text x="56" y="263" fill="#E4E4E7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">Freshness: 0 stale/conflicted · Stopping: budget_exhausted · Policy: policy-v1</text>
+</svg>

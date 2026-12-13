@@ -5,6 +5,8 @@
 //! every hit, and requesting a snapshot other than the active generation
 //! fails with `INDEX_STALE` rather than returning mixed revisions.
 
+pub mod semantic;
+
 use ccc_domain::*;
 use ccc_storage::{IndexStore, SearchStore, SnapshotStore};
 use serde::{Deserialize, Serialize};

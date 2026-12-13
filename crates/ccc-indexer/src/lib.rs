@@ -15,7 +15,7 @@ use ccc_storage::{
     ArtifactStore, EvidenceStore, IndexStore, SearchEntry, SearchStore, SnapshotStore, StoreResult,
 };
 use ccc_tree_sitter::{
-    ExtractedFile, ExtractedReference, RustExtractor, EXTRACTION_CONFIG_HASH, GRAMMAR_VERSION,
+    ExtractedFile, ExtractedReference, Language, LanguageExtractor, EXTRACTION_CONFIG_HASH,
     PARSER_VERSION,
 };
 use globset::{GlobSet, GlobSetBuilder};
@@ -388,8 +388,8 @@ fn classify_file(
             source: None,
         });
     }
-    if path.ends_with(".rs") {
-        record.language = Some("rust".into());
+    if let Some(lang) = Language::from_path(path) {
+        record.language = Some(lang.canonical_name().into());
         Ok(ClassifiedFile {
             record,
             source: Some(bytes),
@@ -407,19 +407,19 @@ fn classify_file(
 }
 
 fn media_type_for(path: &str) -> &'static str {
-    if path.ends_with(".rs") {
-        "text/x-rust"
-    } else {
-        "application/octet-stream"
-    }
+    Language::from_path(path)
+        .map(Language::media_type)
+        .unwrap_or("application/octet-stream")
 }
 
-fn artifact_cache_key(content_hash: &str) -> String {
+fn artifact_cache_key(content_hash: &str, lang: Language) -> String {
     // Key composition per TIS §4.3:
     // content_hash + language + parser_version + grammar_version + extraction_config_hash
     blake3_hex(
         format!(
-            "v1|{content_hash}|rust|{PARSER_VERSION}|{GRAMMAR_VERSION}|{EXTRACTION_CONFIG_HASH}"
+            "v1|{content_hash}|{}|{PARSER_VERSION}|{}|{EXTRACTION_CONFIG_HASH}",
+            lang.canonical_name(),
+            lang.grammar_version()
         )
         .as_bytes(),
     )
@@ -436,11 +436,14 @@ async fn extract_files(
     counters: &mut IndexCounters,
 ) -> Result<HashMap<FileId, ExtractedFile>, CccError> {
     let mut out: HashMap<FileId, ExtractedFile> = HashMap::new();
-    let mut parse_jobs: Vec<(FileId, String, Vec<u8>)> = Vec::new();
+    let mut parse_jobs: Vec<(FileId, Language, String, Vec<u8>)> = Vec::new();
 
     // Phase A: cache lookups + reads (sequential, deterministic order).
     for cf in files {
-        let cache_key = artifact_cache_key(&cf.record.content_hash);
+        let Some(lang) = Language::from_path(&cf.record.path) else {
+            continue;
+        };
+        let cache_key = artifact_cache_key(&cf.record.content_hash, lang);
         let mut reused = false;
         if let Some(artifact_hash) = index_store.get_cached_parse(&cache_key).await? {
             if let Some(bytes) = artifacts.get(&artifact_hash).await? {
@@ -463,14 +466,14 @@ async fn extract_files(
             let bytes = tokio::fs::read(&path)
                 .await
                 .map_err(|e| CccError::internal_error(format!("cannot read {path:?}: {e}")))?;
-            parse_jobs.push((cf.record.file_id, cache_key, bytes));
+            parse_jobs.push((cf.record.file_id, lang, cache_key, bytes));
         }
     }
 
     // Phase B: bounded parallel parsing (pure CPU inside tasks).
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
     let mut tasks = tokio::task::JoinSet::new();
-    for (file_id, cache_key, bytes) in parse_jobs {
+    for (file_id, lang, cache_key, bytes) in parse_jobs {
         let permit = semaphore
             .clone()
             .acquire_owned()
@@ -479,7 +482,7 @@ async fn extract_files(
         tasks.spawn(async move {
             let _permit = permit;
             let extraction = tokio::task::spawn_blocking(move || {
-                let mut extractor = RustExtractor::new();
+                let mut extractor = LanguageExtractor::new(lang);
                 extractor.extract(&bytes)
             })
             .await
@@ -539,7 +542,12 @@ type SymbolIdMap = HashMap<String, SymbolId>;
 /// `src/lib.rs`/`src/main.rs` → `crate`, `src/util.rs` → `crate::util`,
 /// `tests/it.rs` → `tests::it`.
 fn file_module_prefix(path: &str) -> String {
-    let no_ext = path.trim_end_matches(".rs");
+    let no_ext = [
+        ".rs", ".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs", ".py", ".go",
+    ]
+    .iter()
+    .find_map(|ext| path.strip_suffix(ext))
+    .unwrap_or(path);
     if no_ext == "src/lib" || no_ext == "src/main" {
         return "crate".into();
     }
@@ -581,6 +589,7 @@ fn build_symbols(
         let Some(extraction) = extractions.get(&cf.record.file_id) else {
             continue;
         };
+        let lang = cf.record.language.as_deref().unwrap_or("rust");
         let prefix = file_module_prefix(&cf.record.path);
         for sym in &extraction.symbols {
             let qualified = remap_qualified(&sym.qualified_name, &prefix);
@@ -594,10 +603,10 @@ fn build_symbols(
                 repository_id: repo.repository_id,
                 snapshot_id: snapshot.snapshot_id,
                 file_id: cf.record.file_id,
-                symbol_key: format!("rust|{qualified}|{}", sym.signature_hash),
+                symbol_key: format!("{lang}|{qualified}|{}", sym.signature_hash),
                 qualified_name: qualified,
                 kind: sym.kind,
-                language: "rust".into(),
+                language: lang.into(),
                 start_line: sym.start_line,
                 start_column: sym.start_column,
                 end_line: sym.end_line,
@@ -662,7 +671,11 @@ fn resolve_target(
             return Some((list[0].symbol_id, ResolutionStatus::Resolved));
         }
     }
-    let simple = target_name.rsplit("::").next()?;
+    let simple = target_name
+        .rsplit("::")
+        .next()
+        .and_then(|s| s.rsplit('.').next())
+        .and_then(|s| s.rsplit('/').next())?;
     if let Some(list) = by_simple.get(simple) {
         if list.len() == 1 {
             return Some((list[0].symbol_id, ResolutionStatus::Candidate));
@@ -1354,5 +1367,48 @@ pub fn run_app() { util::read_config(); }
             vendored.exclusion_reason,
             Some(ExclusionReason::ExcludedByPattern)
         );
+    }
+
+    #[tokio::test]
+    async fn polyglot_repo_indexes_ts_python_and_go() {
+        let fx = fixture_with_files(&[
+            ("src/lib.rs", LIB),
+            (
+                "web/app.ts",
+                "export function renderCard(id: string) { return formatTitle(id); }\n\
+                 export function formatTitle(id: string) { return id; }\n",
+            ),
+            (
+                "scripts/eval.py",
+                "def score_suite(name):\n    return load_cases(name)\n\
+                 def load_cases(name):\n    return [name]\n",
+            ),
+            (
+                "cmd/worker.go",
+                "package main\nfunc RunWorker() { stepOnce() }\nfunc stepOnce() {}\n",
+            ),
+            ("README.md", "# unsupported markdown\n"),
+        ])
+        .await;
+        let outcome = index_fixture(&fx, false).await;
+        assert_eq!(outcome.counters.parsed, 4);
+        assert_eq!(outcome.counters.unsupported, 1);
+
+        let symbols = fx.store.list_symbols(outcome.snapshot_id).await.unwrap();
+        let langs: std::collections::HashSet<&str> =
+            symbols.iter().map(|s| s.language.as_str()).collect();
+        assert!(langs.contains("rust"), "{langs:?}");
+        assert!(langs.contains("typescript"), "{langs:?}");
+        assert!(langs.contains("python"), "{langs:?}");
+        assert!(langs.contains("go"), "{langs:?}");
+        assert!(symbols
+            .iter()
+            .any(|s| s.qualified_name == "web::app::renderCard"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.qualified_name == "scripts::eval::score_suite"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.qualified_name == "cmd::worker::RunWorker"));
     }
 }

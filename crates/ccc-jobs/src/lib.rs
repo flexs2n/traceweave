@@ -115,6 +115,35 @@ pub async fn finish_failure(
     })
 }
 
+/// Marks a queued or running job `cancelled` (Step 6 T1, TIS §15.3).
+/// Rejects terminal jobs with `JOB_CONFLICT`.
+pub async fn cancel_job(
+    store: &dyn JobStore,
+    job: JobRecord,
+    reason: Option<&str>,
+) -> StoreResult<JobRecord> {
+    validate_transition(job.state, JobState::Cancelled)?;
+    let now = now_rfc3339();
+    let msg = reason.unwrap_or("cancelled by user");
+    store
+        .update_job_state(
+            job.job_id,
+            JobState::Cancelled,
+            &now,
+            Some(&now),
+            Some("CANCELLED"),
+            Some(msg),
+        )
+        .await?;
+    Ok(JobRecord {
+        state: JobState::Cancelled,
+        finished_at: Some(now),
+        error_code: Some("CANCELLED".into()),
+        error_message: Some(msg.into()),
+        ..job
+    })
+}
+
 fn validate_transition(from: JobState, to: JobState) -> StoreResult<()> {
     if job_state_transition_is_legal(from, to) {
         Ok(())

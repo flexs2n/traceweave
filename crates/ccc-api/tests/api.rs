@@ -802,4 +802,53 @@ async fn step5_rest_parity_memories_conflicts_policies_and_rules_audit() {
     let (status, act) = send(&app, request("GET", "/v1/agents/activity", None, None)).await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert!(!act["data"].as_array().unwrap().is_empty());
+
+    // Job cancellation (Step 6 T1): running job cancels -> 200; cancelling again -> 409 JOB_CONFLICT.
+    let job = ccc_service::begin_job(
+        &ctx.store,
+        ccc_service::resolve_repo_ref(&ctx.store, &repo_id)
+            .await
+            .unwrap()
+            .repository_id,
+        "index",
+        "step6-cancel-key",
+    )
+    .await
+    .unwrap();
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/jobs/{}/cancel", job.job_id),
+            Some(json!({"reason": "user cancelled"})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["state"], "cancelled");
+    let (status, conflict) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/jobs/{}/cancel", job.job_id),
+            Some(json!({})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(conflict["error"]["code"], "JOB_CONFLICT");
+
+    // SSE /v1/events returns 200 OK with text/event-stream.
+    let resp = tower::ServiceExt::oneshot(app.clone(), request("GET", "/v1/events", None, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    assert!(resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("text/event-stream"));
 }

@@ -14,6 +14,7 @@
 mod cards;
 mod context;
 mod eval;
+mod events;
 mod evidence;
 mod export;
 mod impact;
@@ -33,13 +34,14 @@ pub use context::{
     context_compile_with_options, context_diff, context_show,
 };
 pub use eval::{eval_run, eval_run_job_key, eval_run_record, eval_show};
+pub use events::{EventBus, ServiceEvent};
 pub use evidence::{evidence_list, evidence_show};
 pub use export::export_data;
 pub use impact::{impact_analyze, impact_analyze_record};
 pub use index::{
     index_current, index_job_key, index_once, index_repo, index_repo_record, status, status_record,
 };
-pub use jobs_lookup::{begin_job, fail_job, job_get, parse_job_id};
+pub use jobs_lookup::{begin_job, fail_job, job_cancel, job_get, parse_job_id};
 pub use memory::{
     conflicts, memory_add, memory_list, memory_resolve, memory_retract, memory_search, memory_show,
     memory_supersede,

@@ -22,6 +22,7 @@ ccc-cards = { workspace = true }
 ccc-schema = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]

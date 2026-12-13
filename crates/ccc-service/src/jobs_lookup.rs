@@ -33,6 +33,23 @@ pub async fn begin_job(
     ccc_jobs::begin_job(store, repository_id, job_type, key, None).await
 }
 
+/// Cancels a queued or running job (TIS §15.3, Step 6 T1).
+pub async fn job_cancel(
+    ctx: &AppContext,
+    id: &str,
+    reason: Option<&str>,
+) -> Result<OpOutput, CccError> {
+    let store: &SqliteStore = &ctx.store;
+    let job_id = parse_job_id(id)?;
+    let record = store
+        .get_job(job_id)
+        .await?
+        .ok_or_else(|| CccError::snapshot_not_found(format!("job {id} not found")))?;
+    let cancelled = ccc_jobs::cancel_job(store, record, reason).await?;
+    let human = format!("Cancelled job {}\n", cancelled.job_id);
+    output(&cancelled, ccc_schema::EnvelopeMeta::default(), human)
+}
+
 /// Best-effort failure recording for jobs whose operation failed before it
 /// could reach its own `finish_failure` (e.g. config/policy load errors in
 /// the spawned task). Running → Failed only; terminal jobs stay untouched.

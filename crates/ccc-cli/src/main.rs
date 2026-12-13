@@ -163,6 +163,23 @@ enum Command {
         #[command(subcommand)]
         command: CardCommand,
     },
+    /// Inspect or cancel background jobs in the job ledger (TIS §15.3).
+    Jobs {
+        #[command(subcommand)]
+        command: JobsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum JobsCommand {
+    /// Show one job record by id.
+    Show { job_id: String },
+    /// Cancel a queued or running job.
+    Cancel {
+        job_id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -925,6 +942,15 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                     .await?,
                     cli.json,
                 ),
+                Command::Jobs { command } => match command {
+                    JobsCommand::Show { job_id } => {
+                        emit(ccc_service::job_get(&ctx, job_id).await?, cli.json)
+                    }
+                    JobsCommand::Cancel { job_id, reason } => emit(
+                        ccc_service::job_cancel(&ctx, job_id, reason.as_deref()).await?,
+                        cli.json,
+                    ),
+                },
                 Command::Init
                 | Command::Doctor
                 | Command::Policies { .. }

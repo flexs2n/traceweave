@@ -13,6 +13,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderMap, HeaderName, StatusCode},
     middleware::{self, Next},
+    response::sse::{Event as SseEvent, KeepAlive, Sse},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -23,6 +24,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tokio_stream::StreamExt as _;
 use utoipa::{OpenApi as _, ToSchema};
 
 /// The success body shape of every endpoint: the CLI's `--json` envelope.
@@ -38,6 +40,8 @@ pub struct AppState {
     pub jobs: Arc<JobRunner>,
     /// Shared MCP server for Streamable HTTP `/mcp` + live activity log (FR-112).
     pub mcp: Arc<ccc_mcp::CccMcp>,
+    /// Broadcast event bus powering `GET /v1/events` SSE (Step 6 T1).
+    pub events: ccc_service::EventBus,
 }
 
 impl AppState {
@@ -49,6 +53,7 @@ impl AppState {
             token,
             jobs: Arc::new(JobRunner::new(ctx.clone())),
             mcp: Arc::new(ccc_mcp::CccMcp::from_arc(ctx, None)),
+            events: ccc_service::EventBus::default(),
         }
     }
 }
@@ -428,6 +433,11 @@ pub struct RulesAuditQuery {
 pub struct CardQuery {
     /// `svg` (default) or `html`.
     pub format: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct JobCancelRequest {
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1156,7 +1166,84 @@ async fn mcp_http(
     State(state): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
-    Json(state.mcp.handle_http_jsonrpc(req).await)
+    let started = std::time::Instant::now();
+    let method = req
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let name = req
+        .pointer("/params/name")
+        .or_else(|| req.pointer("/params/uri"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(&method)
+        .to_string();
+    let resp = state.mcp.handle_http_jsonrpc(req).await;
+    let ok = resp.get("error").is_none();
+    state
+        .events
+        .publish(ccc_service::ServiceEvent::McpActivity {
+            method,
+            name,
+            latency_ms: started.elapsed().as_millis() as u64,
+            ok,
+            timestamp: ccc_domain::now_rfc3339(),
+        });
+    Json(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/jobs/{id}/cancel",
+    params(("id" = String, Path, description = "Job id to cancel")),
+    request_body = JobCancelRequest,
+    responses(
+        (status = 200, body = EnvelopeDoc),
+        (status = 404, body = EnvelopeDoc),
+        (status = 409, body = EnvelopeDoc)
+    )
+)]
+async fn job_cancel_post(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<JobCancelRequest>>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let reason = body.and_then(|b| b.0.reason);
+    let out = ccc_service::job_cancel(&state.ctx, &id, reason.as_deref()).await?;
+    state
+        .events
+        .publish(ccc_service::ServiceEvent::JobStateChanged {
+            job_id: id,
+            job_type: "job".into(),
+            state: "cancelled".into(),
+            timestamp: ccc_domain::now_rfc3339(),
+        });
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/events",
+    responses((status = 200, description = "Server-Sent Events stream of live index drift, jobs, and MCP activity"))
+)]
+async fn events_sse(
+    State(state): State<AppState>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<SseEvent, std::convert::Infallible>>> {
+    let rx = state.events.subscribe();
+    let initial = tokio_stream::once(Ok(SseEvent::default().event("heartbeat").data(
+        serde_json::to_string(&ccc_service::ServiceEvent::Heartbeat {
+            timestamp: ccc_domain::now_rfc3339(),
+        })
+        .unwrap_or_else(|_| "{}".into()),
+    )));
+    let live = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(ev) => {
+            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
+            Some(Ok(SseEvent::default().data(data)))
+        }
+        Err(_) => None,
+    });
+    Sse::new(initial.chain(live)).keep_alive(KeepAlive::default())
 }
 
 #[utoipa::path(
@@ -1229,7 +1316,9 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         eval_run_post,
         eval_run_get,
         job_get,
+        job_cancel_post,
         evidence_get,
+        events_sse,
         memories_get,
         memories_post,
         memory_get,
@@ -1261,6 +1350,7 @@ async fn agents_activity_get(State(state): State<AppState>) -> Result<Json<ApiEn
         SnapshotDiffRequest,
         RulesAuditQuery,
         CardQuery,
+        JobCancelRequest,
         EnvelopeDoc,
         EnvelopeMetaDoc
     ))
@@ -1289,6 +1379,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/evaluation/runs", post(eval_run_post))
         .route("/v1/evaluation/runs/{id}", get(eval_run_get))
         .route("/v1/jobs/{id}", get(job_get))
+        .route("/v1/jobs/{id}/cancel", post(job_cancel_post))
+        .route("/v1/events", get(events_sse))
         .route("/v1/evidence/{id}", get(evidence_get))
         .route("/v1/memories", get(memories_get).post(memories_post))
         .route("/v1/memories/{id}", get(memory_get))
@@ -1347,6 +1439,7 @@ pub async fn serve_listener(
         token,
         jobs: Arc::new(JobRunner::new(ctx.clone())),
         mcp: Arc::new(ccc_mcp::CccMcp::from_arc(ctx, None)),
+        events: ccc_service::EventBus::default(),
     });
     axum::serve(listener, app)
         .await

@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — Step 8 (Team Governance, PostgreSQL Dual Migrations, Cross-Repo Contracts, Opt-In MCP & ADR-008 Optimizer)
+- **Team Workspaces, RBAC & Immutable Audit Log**: Migration `0004` (`workspaces`, `workspace_members`, `audit_events`), `Role` hierarchy (`Viewer < Contributor < Verifier < Admin`), `GovernanceStore`, `ccc_service::check_rbac_and_audit`, REST `GET/POST /v1/workspaces` + `GET /v1/audit`, and CLI `ccc workspace list|create` + `ccc audit list`.
+- **PostgreSQL Dual Migrations & Backend Config**: `migrations/postgres/0001_init_up.sql` mirroring SQLite `0001`..`0004` with native `tsvector` + GIN FTS indexing and `StorageBackendConfig` DSN validation in `ccc-storage`.
+- **Cross-Repo Contract Impact Graph**: `ccc-impact/src/contracts.rs` extracting provided/consumed Cargo, npm, and Protobuf contracts across registered repositories (`POST /v1/impact/cross-repo`, `ccc impact cross-repo`).
+- **Opt-In Permissioned MCP Write/Verify Tools**: `McpPermissions` (`--allow-memory-write`, `--allow-verify`) unlocking audited `capture_memory` and `run_verification` while keeping the default MCP server strictly pinned to 8 read-only tools.
+- **ADR-008 Gated Adaptive Policy Optimizer**: Deterministic coordinate-descent weight tuner (`ccc-evaluation/src/optimizer.rs`, `ccc eval tune`) enforcing the held-out anti-overfit gate and emitting reviewable `[weights]` TOML without auto-promotion.
+
 ### Added — Step 7 (Semantic Precision, Tokenizers, Local Semantic Search, Worktrees & OTel GenAI)
 - **`ccc-scip`**: SCIP JSON semantic index ingestion (`ResolutionMethod::Scip` + `ResolutionStatus::Resolved` + `ConfidenceCategory::Confirmed`), `ccc scip import`, and `POST /v1/scip/import`.
 - **Pluggable Tokenizers**: `TokenizerKind` (`approximate_chars_div4`, `cl100k_code_subword`, `o200k_code_subword`) in `ccc-context-compiler`.

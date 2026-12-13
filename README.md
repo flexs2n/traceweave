@@ -187,11 +187,14 @@ Served directly from the single `ccc` binary with live SSE (`/v1/events`) update
 ## MCP & AI Coding Agents
 
 TraceWeave ships **dual MCP transports**:
-- **Stdio**: `ccc mcp [--repo <id|path>]`
+- **Stdio**: `ccc mcp [--repo <id|path>] [--allow-memory-write] [--allow-verify]`
 - **Streamable HTTP**: `POST http://127.0.0.1:7713/mcp` (served by `ccc serve` / `ccc ui`)
 
-**8 Pinned Read-Only Tools** (annotated `readOnlyHint: true`, repo-scoped without silent cwd fallback, explicit `truncated` caps):
+**8 Pinned Read-Only Tools (Default)** (annotated `readOnlyHint: true`, repo-scoped without silent cwd fallback, explicit `truncated` caps):
 `repository_status` · `search_code` · `lookup_symbol` · `trace_dependencies` · `compile_context` · `inspect_evidence` · `analyze_change_impact` · `get_verification_results`
+
+**2 Opt-In Audited Write/Verify Tools** (disabled by default; require `--allow-memory-write` / `--allow-verify`):
+`capture_memory` (candidate memory + audit event) · `run_verification` (policy-governed + audit event)
 
 **MCP Resources** (`traceweave://repo/{repo}/...`):
 `status` · `bundle/{bundle_id}` · `handoff/{bundle_id}` · `evidence/{evidence_id}` · `conflicts` · `rules/audit`

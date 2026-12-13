@@ -508,6 +508,15 @@ enum ImpactCommand {
         #[arg(long)]
         repo: Option<PathBuf>,
     },
+    /// Analyze cross-repository contract impact across all registered repositories (Step 8 T3).
+    CrossRepo {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1029,6 +1038,16 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                             base,
                             head.as_deref(),
                             format,
+                        )
+                        .await?,
+                        cli.json,
+                    ),
+                    ImpactCommand::CrossRepo { base, head, repo } => emit(
+                        ccc_service::impact_cross_repo(
+                            &ctx,
+                            repo.as_deref(),
+                            base,
+                            head.as_deref(),
                         )
                         .await?,
                         cli.json,

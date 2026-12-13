@@ -11,6 +11,9 @@
 //! spots. Recommended checks are advisory text only — nothing is executed
 //! (ADR-008).
 
+pub mod contracts;
+pub use contracts::*;
+
 use ccc_domain::*;
 use ccc_repository::GitProvider;
 use ccc_schema::{hash_canonical, DependencyPathEdge, SCHEMA_VERSION};

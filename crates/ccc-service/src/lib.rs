@@ -40,7 +40,9 @@ pub use events::{EventBus, ServiceEvent};
 pub use evidence::{evidence_list, evidence_show};
 pub use export::export_data;
 pub use governance::{audit_list, check_rbac_and_audit, workspace_create, workspace_list};
-pub use impact::{impact_analyze, impact_analyze_record};
+pub use impact::{
+    impact_analyze, impact_analyze_record, impact_cross_repo, impact_cross_repo_record,
+};
 pub use index::{
     index_current, index_job_key, index_once, index_repo, index_repo_record, status, status_record,
 };

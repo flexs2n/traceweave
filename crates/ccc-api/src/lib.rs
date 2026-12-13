@@ -461,6 +461,13 @@ pub struct AuditListQuery {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct CrossRepoImpactRequest {
+    pub repo: Option<String>,
+    pub base: String,
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct ImpactAnalyzeRequest {
     pub repo: Option<String>,
     pub base: String,
@@ -1374,6 +1381,26 @@ async fn audit_get(
     Ok(Json(out.envelope()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/impact/cross-repo",
+    request_body = CrossRepoImpactRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn impact_cross_repo_post(
+    State(state): State<AppState>,
+    Json(req): Json<CrossRepoImpactRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo = match req.repo.as_deref() {
+        Some(r) => ccc_service::resolve_repo_ref(&state.ctx.store, r).await?,
+        None => ccc_service::resolve_repo(&state.ctx.store, None).await?,
+    };
+    let out =
+        ccc_service::impact_cross_repo_record(&state.ctx, &repo, &req.base, req.head.as_deref())
+            .await?;
+    Ok(Json(out.envelope()))
+}
+
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
@@ -1417,7 +1444,8 @@ async fn audit_get(
         agents_activity_get,
         workspaces_get,
         workspaces_post,
-        audit_get
+        audit_get,
+        impact_cross_repo_post
     ),
     components(schemas(
         RepoAddRequest,
@@ -1441,6 +1469,7 @@ async fn audit_get(
         ScipImportRequest,
         WorkspaceCreateRequest,
         AuditListQuery,
+        CrossRepoImpactRequest,
         EnvelopeDoc,
         EnvelopeMetaDoc
     ))
@@ -1493,6 +1522,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/snapshots/diff", post(snapshots_diff_post))
         .route("/v1/search", get(search))
         .route("/v1/impact/analyze", post(impact_analyze))
+        .route("/v1/impact/cross-repo", post(impact_cross_repo_post))
         .route("/v1/verification", post(verification_request))
         .route("/v1/evaluation/runs", post(eval_run_post))
         .route("/v1/evaluation/runs/{id}", get(eval_run_get))

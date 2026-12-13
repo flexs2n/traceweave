@@ -12,6 +12,7 @@ path = "src/main.rs"
 ccc-domain = { workspace = true }
 ccc-config = { workspace = true }
 ccc-service = { workspace = true }
+ccc-watch = { workspace = true }
 ccc-api = { workspace = true }
 ccc-mcp = { workspace = true }
 ccc-schema = { workspace = true }

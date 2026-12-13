@@ -299,6 +299,7 @@ dependencies = [
  "ccc-service",
  "ccc-storage",
  "ccc-tree-sitter",
+ "ccc-watch",
  "clap",
  "serde",
  "serde_json",
@@ -563,6 +564,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "ccc-watch"
+version = "0.1.0"
+dependencies = [
+ "ccc-config",
+ "ccc-domain",
+ "ccc-service",
+ "ccc-storage",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

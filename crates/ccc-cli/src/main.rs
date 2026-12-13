@@ -168,6 +168,16 @@ enum Command {
         #[command(subcommand)]
         command: JobsCommand,
     },
+    /// Watch registered repositories for working-tree drift and optionally
+    /// auto-reindex in the background (Step 6 T2, TIS §7.6).
+    Watch {
+        /// Poll interval in seconds (default 2).
+        #[arg(long, default_value_t = 2)]
+        interval_secs: u64,
+        /// Automatically trigger incremental reindex on drift.
+        #[arg(long, default_value_t = false)]
+        auto_reindex: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -595,6 +605,38 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                 }
             }
         },
+        Command::Watch {
+            interval_secs,
+            auto_reindex,
+        } => {
+            let ctx = std::sync::Arc::new(ccc_service::AppContext::open(&data_dir).await?);
+            let bus = ccc_service::EventBus::default();
+            let mut rx = bus.subscribe();
+            let cfg = ccc_watch::WatchConfig {
+                interval: std::time::Duration::from_secs((*interval_secs).max(1)),
+                auto_reindex: *auto_reindex,
+            };
+            let handle = ccc_watch::spawn_watcher(ctx, bus, cfg);
+            eprintln!(
+                "Watching registered repositories every {}s (auto_reindex={}) — Ctrl+C to stop",
+                (*interval_secs).max(1),
+                auto_reindex
+            );
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        handle.abort();
+                        break;
+                    }
+                    Ok(ev) = rx.recv() => {
+                        if let Ok(line) = serde_json::to_string(&ev) {
+                            println!("{line}");
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::Policies { command } => match command {
             PoliciesCommand::List => emit(ccc_service::policies_list(&data_dir).await?, cli.json),
             PoliciesCommand::Show { name } => {
@@ -956,7 +998,8 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                 | Command::Policies { .. }
                 | Command::Serve { .. }
                 | Command::Mcp { .. }
-                | Command::Hooks { .. } => {
+                | Command::Hooks { .. }
+                | Command::Watch { .. } => {
                     unreachable!("handled above")
                 }
             }

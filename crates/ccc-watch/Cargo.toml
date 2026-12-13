@@ -1,0 +1,19 @@
+[package]
+name = "ccc-watch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ccc-domain = { workspace = true }
+ccc-service = { workspace = true }
+ccc-storage = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+ccc-config = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

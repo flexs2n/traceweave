@@ -19,6 +19,7 @@ members = [
     "crates/ccc-jobs",
     "crates/ccc-cards",
     "crates/ccc-service",
+    "crates/ccc-watch",
     "crates/ccc-api",
     "crates/ccc-mcp",
     "crates/ccc-cli",
@@ -48,6 +49,7 @@ ccc-evaluation = { path = "crates/ccc-evaluation" }
 ccc-jobs = { path = "crates/ccc-jobs" }
 ccc-cards = { path = "crates/ccc-cards" }
 ccc-service = { path = "crates/ccc-service" }
+ccc-watch = { path = "crates/ccc-watch" }
 ccc-api = { path = "crates/ccc-api" }
 ccc-mcp = { path = "crates/ccc-mcp" }
 rmcp = { version = "3.5.1", features = ["server", "transport-io"] }
@@ -56,7 +58,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 blake3 = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process", "signal"] }
 async-trait = "0.1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 clap = { version = "4", features = ["derive"] }

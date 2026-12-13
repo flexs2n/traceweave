@@ -332,6 +332,93 @@ pub struct ContextCompileRequest {
     pub budget: u64,
     /// `json` (default) or `markdown` — affects only a `text` response.
     pub format: Option<String>,
+    /// Prompt-cache-stable two-zone ordering (ADR-009, FR-111).
+    pub cache_stable: Option<bool>,
+    /// Percentage of budget reserved for Tier-4 memory candidates (0..=50).
+    pub memory_quota_pct: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemoryListQuery {
+    pub repo: Option<String>,
+    pub status: Option<String>,
+    pub memory_type: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemoryAddRequest {
+    pub repo: Option<String>,
+    pub title: String,
+    pub summary: String,
+    pub memory_type: String,
+    pub scope: Option<String>,
+    pub created_by: String,
+    pub sharing_policy: Option<String>,
+    pub sensitivity: Option<String>,
+    #[serde(default)]
+    pub claim_ids: Vec<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemorySupersedeRequest {
+    pub repo: Option<String>,
+    pub title: String,
+    pub summary: String,
+    pub memory_type: String,
+    pub scope: Option<String>,
+    pub created_by: String,
+    pub reason: Option<String>,
+    pub sharing_policy: Option<String>,
+    pub sensitivity: Option<String>,
+    #[serde(default)]
+    pub claim_ids: Vec<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemoryRetractRequest {
+    pub repo: Option<String>,
+    pub actor: String,
+    pub reason: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ConflictsQuery {
+    pub repo: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ConflictResolveRequest {
+    pub repo: Option<String>,
+    pub keep: String,
+    pub drop: String,
+    pub rationale: String,
+    pub actor: String,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ContextDiffRequest {
+    pub bundle_a: String,
+    pub bundle_b: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SnapshotDiffRequest {
+    pub snapshot_a: String,
+    pub snapshot_b: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RulesAuditQuery {
+    pub repo: Option<String>,
+    pub base: Option<String>,
+    pub head: Option<String>,
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -534,12 +621,14 @@ async fn context_compile(
         Some(r) => ccc_service::resolve_repo_ref(&state.ctx.store, r).await?,
         None => ccc_service::resolve_repo(&state.ctx.store, None).await?,
     };
-    let mut out = ccc_service::context_compile_record(
+    let mut out = ccc_service::context_compile_record_with_options(
         &state.ctx,
         &repo,
         &req.task,
         req.budget,
         req.format.as_deref().unwrap_or("json"),
+        req.cache_stable.unwrap_or(false),
+        req.memory_quota_pct,
     )
     .await?;
     // FR-010 drift projection rides in response meta only; bundle DTO bytes
@@ -773,6 +862,287 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
 
+async fn resolve_opt_repo_path(
+    state: &AppState,
+    repo: Option<&str>,
+) -> Result<Option<std::path::PathBuf>, CccError> {
+    match repo {
+        Some(r) => {
+            let rec = ccc_service::resolve_repo_ref(&state.ctx.store, r).await?;
+            Ok(Some(std::path::PathBuf::from(rec.root_path)))
+        }
+        None => Ok(None),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/memories",
+    params(
+        ("repo" = Option<String>, Query, description = "Repository id or path"),
+        ("status" = Option<String>, Query, description = "Filter by status"),
+        ("memory_type" = Option<String>, Query, description = "Filter by memory type"),
+        ("q" = Option<String>, Query, description = "Optional FTS query"),
+        ("limit" = Option<u32>, Query, description = "Max items (default 50)")
+    ),
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn memories_get(
+    State(state): State<AppState>,
+    Query(q): Query<MemoryListQuery>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo_path = resolve_opt_repo_path(&state, q.repo.as_deref()).await?;
+    let out = if let Some(query) = q.q.as_deref() {
+        ccc_service::memory_search(
+            &state.ctx,
+            repo_path.as_deref(),
+            query,
+            q.status.as_deref(),
+            q.memory_type.as_deref(),
+            q.limit.unwrap_or(20),
+        )
+        .await?
+    } else {
+        ccc_service::memory_list(
+            &state.ctx,
+            repo_path.as_deref(),
+            q.status.as_deref(),
+            q.memory_type.as_deref(),
+            q.limit.unwrap_or(50) as usize,
+        )
+        .await?
+    };
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/memories",
+    request_body = MemoryAddRequest,
+    responses((status = 201, body = EnvelopeDoc))
+)]
+async fn memories_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<MemoryAddRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope>), ApiError> {
+    let repo_path = resolve_opt_repo_path(&state, req.repo.as_deref()).await?;
+    let key = idempotency_key(&headers, req.idempotency_key.as_deref());
+    let out = ccc_service::memory_add(
+        &state.ctx,
+        repo_path.as_deref(),
+        &req.title,
+        &req.summary,
+        &req.memory_type,
+        req.scope.as_deref().unwrap_or("repository"),
+        &req.created_by,
+        req.sharing_policy.as_deref().unwrap_or("private"),
+        req.sensitivity.as_deref().unwrap_or("none"),
+        &req.claim_ids,
+        key.as_deref(),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(out.envelope())))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/memories/{id}",
+    params(("id" = String, Path, description = "Memory id")),
+    responses((status = 200, body = EnvelopeDoc), (status = 404, body = EnvelopeDoc))
+)]
+async fn memory_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::memory_show(&state.ctx, &id).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/memories/{id}/supersede",
+    params(("id" = String, Path, description = "Memory id to supersede")),
+    request_body = MemorySupersedeRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn memory_supersede_post(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<MemorySupersedeRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo_path = resolve_opt_repo_path(&state, req.repo.as_deref()).await?;
+    let key = idempotency_key(&headers, req.idempotency_key.as_deref());
+    let out = ccc_service::memory_supersede(
+        &state.ctx,
+        repo_path.as_deref(),
+        &id,
+        &req.title,
+        &req.summary,
+        &req.memory_type,
+        req.scope.as_deref().unwrap_or("repository"),
+        &req.created_by,
+        req.sharing_policy.as_deref().unwrap_or("private"),
+        req.sensitivity.as_deref().unwrap_or("none"),
+        &req.claim_ids,
+        req.reason.as_deref(),
+        key.as_deref(),
+    )
+    .await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/memories/{id}/retract",
+    params(("id" = String, Path, description = "Memory id to retract")),
+    request_body = MemoryRetractRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn memory_retract_post(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<MemoryRetractRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo_path = resolve_opt_repo_path(&state, req.repo.as_deref()).await?;
+    let key = idempotency_key(&headers, req.idempotency_key.as_deref());
+    let out = ccc_service::memory_retract(
+        &state.ctx,
+        repo_path.as_deref(),
+        &id,
+        &req.actor,
+        req.reason.as_deref(),
+        key.as_deref(),
+    )
+    .await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/conflicts",
+    params(("repo" = Option<String>, Query, description = "Repository id or path")),
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn conflicts_get(
+    State(state): State<AppState>,
+    Query(q): Query<ConflictsQuery>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo_path = resolve_opt_repo_path(&state, q.repo.as_deref()).await?;
+    let out = ccc_service::conflicts(&state.ctx, repo_path.as_deref()).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/conflicts/resolve",
+    request_body = ConflictResolveRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn conflicts_resolve_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ConflictResolveRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo_path = resolve_opt_repo_path(&state, req.repo.as_deref()).await?;
+    let key = idempotency_key(&headers, req.idempotency_key.as_deref());
+    let out = ccc_service::memory_resolve(
+        &state.ctx,
+        repo_path.as_deref(),
+        &req.keep,
+        &req.drop,
+        &req.rationale,
+        &req.actor,
+        key.as_deref(),
+    )
+    .await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/policies",
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn policies_get(State(state): State<AppState>) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::policies_list(&state.ctx.data_dir).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/policies/{name}",
+    params(("name" = String, Path, description = "Verification policy name")),
+    responses((status = 200, body = EnvelopeDoc), (status = 400, body = EnvelopeDoc))
+)]
+async fn policy_get(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::policies_show(&state.ctx.data_dir, &name).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/context/diff",
+    request_body = ContextDiffRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn context_diff_post(
+    State(state): State<AppState>,
+    Json(req): Json<ContextDiffRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::context_diff(&state.ctx, &req.bundle_a, &req.bundle_b).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/snapshots/diff",
+    request_body = SnapshotDiffRequest,
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn snapshots_diff_post(
+    State(state): State<AppState>,
+    Json(req): Json<SnapshotDiffRequest>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let out = ccc_service::snapshot_diff(&state.ctx, &req.snapshot_a, &req.snapshot_b).await?;
+    Ok(Json(out.envelope()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/rules/audit",
+    params(
+        ("repo" = Option<String>, Query, description = "Repository id or path"),
+        ("base" = Option<String>, Query, description = "Optional base git rev"),
+        ("head" = Option<String>, Query, description = "Optional head git rev"),
+        ("format" = Option<String>, Query, description = "text or markdown")
+    ),
+    responses((status = 200, body = EnvelopeDoc))
+)]
+async fn rules_audit_get(
+    State(state): State<AppState>,
+    Query(q): Query<RulesAuditQuery>,
+) -> Result<Json<ApiEnvelope>, ApiError> {
+    let repo = match &q.repo {
+        Some(r) => ccc_service::resolve_repo_ref(&state.ctx.store, r).await?,
+        None => ccc_service::resolve_repo(&state.ctx.store, None).await?,
+    };
+    let out = ccc_service::rules_audit_record(
+        &state.ctx,
+        &repo,
+        q.base.as_deref(),
+        q.head.as_deref(),
+        q.format.as_deref().unwrap_or("text"),
+    )
+    .await?;
+    Ok(Json(out.envelope()))
+}
+
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
@@ -790,13 +1160,25 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         repository_snapshots,
         context_compile,
         context_get,
+        context_diff_post,
+        snapshots_diff_post,
         search,
         impact_analyze,
         verification_request,
         eval_run_post,
         eval_run_get,
         job_get,
-        evidence_get
+        evidence_get,
+        memories_get,
+        memories_post,
+        memory_get,
+        memory_supersede_post,
+        memory_retract_post,
+        conflicts_get,
+        conflicts_resolve_post,
+        policies_get,
+        policy_get,
+        rules_audit_get
     ),
     components(schemas(
         RepoAddRequest,
@@ -806,6 +1188,15 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         VerificationRequest,
         EvalRunRequest,
         SearchQuery,
+        MemoryListQuery,
+        MemoryAddRequest,
+        MemorySupersedeRequest,
+        MemoryRetractRequest,
+        ConflictsQuery,
+        ConflictResolveRequest,
+        ContextDiffRequest,
+        SnapshotDiffRequest,
+        RulesAuditQuery,
         EnvelopeDoc,
         EnvelopeMetaDoc
     ))
@@ -825,7 +1216,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/repositories/{id}/index", post(repository_index))
         .route("/v1/repositories/{id}/snapshots", get(repository_snapshots))
         .route("/v1/context/compile", post(context_compile))
+        .route("/v1/context/diff", post(context_diff_post))
         .route("/v1/context/{id}", get(context_get))
+        .route("/v1/snapshots/diff", post(snapshots_diff_post))
         .route("/v1/search", get(search))
         .route("/v1/impact/analyze", post(impact_analyze))
         .route("/v1/verification", post(verification_request))
@@ -833,6 +1226,15 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/evaluation/runs/{id}", get(eval_run_get))
         .route("/v1/jobs/{id}", get(job_get))
         .route("/v1/evidence/{id}", get(evidence_get))
+        .route("/v1/memories", get(memories_get).post(memories_post))
+        .route("/v1/memories/{id}", get(memory_get))
+        .route("/v1/memories/{id}/supersede", post(memory_supersede_post))
+        .route("/v1/memories/{id}/retract", post(memory_retract_post))
+        .route("/v1/conflicts", get(conflicts_get))
+        .route("/v1/conflicts/resolve", post(conflicts_resolve_post))
+        .route("/v1/policies", get(policies_get))
+        .route("/v1/policies/{name}", get(policy_get))
+        .route("/v1/rules/audit", get(rules_audit_get))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
 }

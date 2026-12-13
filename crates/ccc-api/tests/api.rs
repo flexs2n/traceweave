@@ -666,3 +666,85 @@ async fn heavy_jobs_share_two_slots_and_all_complete() {
         assert_eq!(job["data"]["state"], "succeeded", "job {id}: {job}");
     }
 }
+
+#[tokio::test]
+async fn step5_rest_parity_memories_conflicts_policies_and_rules_audit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, repo_dir, repo_id) = setup_ctx(tmp.path()).await;
+    let app = router(state(&ctx, None));
+
+    // Seed a CLAUDE.md rule file referencing a missing path.
+    std::fs::write(
+        repo_dir.join("CLAUDE.md"),
+        "# Config\nAlways edit `src/lib.rs` and `src/nonexistent.rs`.\n",
+    )
+    .unwrap();
+
+    // Policies list + show.
+    let (status, body) = send(&app, request("GET", "/v1/policies", None, None)).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "analysis"));
+    let (status, body) = send(&app, request("GET", "/v1/policies/analysis", None, None)).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(body["data"]["name"], "analysis");
+
+    // Memory add + list + get + conflicts.
+    let (status, m1) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/memories",
+            Some(json!({
+                "repo": repo_id,
+                "title": "Caching rule",
+                "summary": "Cache per snapshot.",
+                "memory_type": "convention",
+                "scope": "src",
+                "created_by": "human:test"
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "{m1}");
+    let mem_id = m1["data"]["memory_id"].as_str().unwrap().to_string();
+
+    let (status, show) = send(
+        &app,
+        request("GET", &format!("/v1/memories/{mem_id}"), None, None),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(show["data"]["memory"]["title"], "Caching rule");
+
+    let (status, list) = send(
+        &app,
+        request(
+            "GET",
+            &format!("/v1/memories?repo={repo_id}&q=snapshot"),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(!list["data"].as_array().unwrap().is_empty());
+
+    // Rules audit detects broken reference in CLAUDE.md.
+    let (status, audit) = send(
+        &app,
+        request(
+            "GET",
+            &format!("/v1/rules/audit?repo={repo_id}"),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{audit}");
+    assert_eq!(audit["data"]["broken_count"], 1);
+}

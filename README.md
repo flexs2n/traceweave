@@ -1,6 +1,6 @@
 # traceweave / ccc
 
-Change-aware context compiler — **Step 5** (multi-language core, `AGENTS.md`/`CLAUDE.md` freshness audit, prompt-cache-stable compilation, modern MCP, and viral PR/Proof Cards).
+Change-aware context compiler — **Step 6** (embedded 8-view local workbench `ccc ui`, SSE `/v1/events`, `ccc-watch` drift daemon, job cancellation, cross-platform OS/OCI sandboxing, multi-language core, `AGENTS.md`/`CLAUDE.md` freshness audit, modern MCP, and viral PR/Proof Cards).
 
 `ccc` indexes a git repository into immutable, content-addressed snapshots,
 extracts Rust symbols and name-level relationships with Tree-sitter, and
@@ -53,8 +53,9 @@ Everything runs locally; no LLM calls are made in this build
 | `ccc-evaluation` | offline retrieval/integrity harness over hashed suites |
 | `ccc-jobs` | idempotent job records (TIS §15.1 state machine) |
 | `ccc-cards` | deterministic SVG/HTML Proof Cards & GitHub PR Impact/Freshness Cards |
-| `ccc-service` | the shared operation layer (one home per operation; SDD §16.1) |
-| `ccc-api` | Axum REST `/v1` router + OpenAPI over `ccc-service` (FR-093) |
+| `ccc-service` | the shared operation layer + real-time `EventBus` (one home per operation; SDD §16.1) |
+| `ccc-watch` | debounced working-tree drift watcher & optional auto-reindexer (`ccc watch`) |
+| `ccc-api` | Axum REST `/v1` router + OpenAPI + SSE `/v1/events` + Streamable HTTP `/mcp` + embedded 8-view workbench UI |
 | `ccc-mcp` | rmcp stdio server, 8 read/analysis tools (FR-094, TIS §13.5) |
 | `ccc-cli` | the `ccc` user surface (thin adapter: parsing + output selection) |
 

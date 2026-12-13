@@ -1101,16 +1101,13 @@ async fn cmd_ui(
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok());
     if let Some(dir) = candidate {
-        if dir.join(".git").exists() {
-            if ccc_service::repo_add(&ctx, &dir, None).await.is_ok() {
-                if let Ok(repo) = ccc_service::resolve_repo(&ctx.store, Some(&dir)).await {
-                    if !ccc_service::index_current(&ctx.store, &repo)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        let _ =
-                            ccc_service::index_repo_record(&ctx, &repo, false, None, None).await;
-                    }
+        if dir.join(".git").exists() && ccc_service::repo_add(&ctx, &dir, None).await.is_ok() {
+            if let Ok(repo) = ccc_service::resolve_repo(&ctx.store, Some(&dir)).await {
+                if !ccc_service::index_current(&ctx.store, &repo)
+                    .await
+                    .unwrap_or(false)
+                {
+                    let _ = ccc_service::index_repo_record(&ctx, &repo, false, None, None).await;
                 }
             }
         }

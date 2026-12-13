@@ -144,6 +144,30 @@ enum Command {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Audit repo-level agent instruction files (`AGENTS.md`, `CLAUDE.md`,
+    /// `.cursor/rules`, `SKILL.md`) for stale or broken code references (FR-110).
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesCommand {
+    /// Check agent instruction files against the active index and git diff.
+    Audit {
+        /// Optional base git revision to diff against (defaults to working-tree dirty files).
+        #[arg(long)]
+        base: Option<String>,
+        /// Optional head git revision (defaults to HEAD when `--base` is set).
+        #[arg(long)]
+        head: Option<String>,
+        /// Output format: text or markdown.
+        #[arg(long, default_value = "text")]
+        format: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -635,6 +659,24 @@ async fn dispatch(cli: &Cli) -> Result<(), CccError> {
                     ccc_service::conflicts(&ctx, repo.as_deref()).await?,
                     cli.json,
                 ),
+                Command::Rules { command } => match command {
+                    RulesCommand::Audit {
+                        base,
+                        head,
+                        format,
+                        repo,
+                    } => emit(
+                        ccc_service::rules_audit(
+                            &ctx,
+                            repo.as_deref(),
+                            base.as_deref(),
+                            head.as_deref(),
+                            format,
+                        )
+                        .await?,
+                        cli.json,
+                    ),
+                },
                 Command::Impact { command } => match command {
                     ImpactCommand::Analyze {
                         base,

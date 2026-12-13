@@ -20,6 +20,7 @@ mod index;
 mod jobs_lookup;
 mod memory;
 mod repo;
+mod rules;
 mod search;
 mod snapshot;
 mod trace;
@@ -42,6 +43,7 @@ pub use memory::{
     memory_supersede,
 };
 pub use repo::{repo_add, repo_metadata, repo_snapshots, repo_status};
+pub use rules::{rules_audit, rules_audit_record};
 pub use search::{search, search_record};
 pub use snapshot::snapshot_diff;
 pub use trace::{trace_dependencies, verification_results};

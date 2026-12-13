@@ -13,6 +13,7 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 ccc-storage = { workspace = true, features = ["test-support"] }
+tempfile = "3"
 
 [lints]
 workspace = true

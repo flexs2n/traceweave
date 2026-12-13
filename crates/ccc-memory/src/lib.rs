@@ -17,6 +17,8 @@
 //! plan risk: conflict false positives) and only within the same claim type
 //! and snapshot; memories group by identical (scope, type, normalized title).
 
+pub mod rules;
+
 use ccc_domain::*;
 use ccc_storage::{EvidenceStore, MemoryStore};
 use std::collections::HashMap;
